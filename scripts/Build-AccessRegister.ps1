@@ -67,7 +67,10 @@ param(
     [string]$InvMovingColumn = 'MovingToTarget',
     [string[]]$InactiveStatusValues = @('Terminated', 'Inactive', 'Separated', 'Offboarded'),
     [int]$StaleDays = 90,
-    [string]$OutputRoot = 'C:\Migration\AccessRegister'
+    [string]$OutputRoot = 'C:\Migration\AccessRegister',
+    # Connect using only the Graph permissions already consented in the tenant (no consent prompt).
+    # Sections whose permission is missing are skipped with a warning instead of stopping the run.
+    [switch]$UseExistingConsent
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,10 +91,18 @@ if ($missing) {
 }
 
 Write-Host "Connecting to Microsoft Graph ($TenantId)..." -ForegroundColor Cyan
-Connect-MgGraph -TenantId $TenantId -NoWelcome -Scopes @(
-    'User.Read.All', 'Group.Read.All', 'Directory.Read.All',
-    'RoleManagement.Read.Directory', 'AuditLog.Read.All'
-)
+$graphScopes = 'User.Read.All', 'Group.Read.All', 'Directory.Read.All', 'RoleManagement.Read.Directory', 'AuditLog.Read.All'
+if ($UseExistingConsent) {
+    Connect-MgGraph -TenantId $TenantId -NoWelcome
+} else {
+    Connect-MgGraph -TenantId $TenantId -NoWelcome -Scopes $graphScopes
+}
+$grantedScopes = @((Get-MgContext).Scopes)
+Write-Host "      Graph permissions in this session: $($grantedScopes -join ', ')"
+$missingScopes = @($graphScopes | Where-Object { $_ -notin $grantedScopes })
+if ($missingScopes) {
+    Write-Warning "Not consented: $($missingScopes -join ', '). Sections that need them may be partial or skipped (Directory.Read.All alone covers users, groups and directory roles; AuditLog.Read.All is needed for last sign-in)."
+}
 Write-Host "Connecting to Azure ($TenantId)..." -ForegroundColor Cyan
 Connect-AzAccount -TenantId $TenantId | Out-Null
 #endregion
@@ -244,11 +255,12 @@ if (-not $groupsByUser) { $groupsByUser = @{} }
 #region ---------- 3. Entra directory roles ----------
 Write-Host "[3/5] Exporting Entra directory role assignments (active + eligible)..." -ForegroundColor Cyan
 $roleName = @{}
-Get-MgRoleManagementDirectoryRoleDefinition -All | ForEach-Object { $roleName[$_.Id] = $_.DisplayName }
-
 $dirAssignments = @()
-$dirAssignments += Get-MgRoleManagementDirectoryRoleAssignment -All |
-    ForEach-Object { [pscustomobject]@{ Kind = 'Active'; PrincipalId = $_.PrincipalId; RoleDefinitionId = $_.RoleDefinitionId; Scope = $_.DirectoryScopeId } }
+try {
+    Get-MgRoleManagementDirectoryRoleDefinition -All | ForEach-Object { $roleName[$_.Id] = $_.DisplayName }
+    $dirAssignments += Get-MgRoleManagementDirectoryRoleAssignment -All |
+        ForEach-Object { [pscustomobject]@{ Kind = 'Active'; PrincipalId = $_.PrincipalId; RoleDefinitionId = $_.RoleDefinitionId; Scope = $_.DirectoryScopeId } }
+} catch { Write-Warning "Directory role assignments not readable with current permissions - DirectoryRoles tab will be empty: $($_.Exception.Message)" }
 try {
     $dirAssignments += Get-MgRoleManagementDirectoryRoleEligibilitySchedule -All |
         ForEach-Object { [pscustomobject]@{ Kind = 'Eligible (PIM)'; PrincipalId = $_.PrincipalId; RoleDefinitionId = $_.RoleDefinitionId; Scope = $_.DirectoryScopeId } }
@@ -486,6 +498,7 @@ $summary = @(
     [pscustomobject]@{ Metric = 'Run time'; Value = $runTime.ToString('yyyy-MM-dd HH:mm') }
     [pscustomobject]@{ Metric = 'Inventory file'; Value = $(if ($InventoryCsv) { $InventoryCsv } else { '(none)' }) }
     [pscustomobject]@{ Metric = 'Sign-in data available'; Value = $signInAvailable }
+    [pscustomobject]@{ Metric = 'Graph permissions missing'; Value = $(if ($missingScopes) { $missingScopes -join ', ' } else { '(none)' }) }
     [pscustomobject]@{ Metric = 'Entra users (members)'; Value = @($userRows | Where-Object UserType -ne 'Guest').Count }
     [pscustomobject]@{ Metric = 'Entra users (guests)'; Value = @($userRows | Where-Object UserType -eq 'Guest').Count }
     [pscustomobject]@{ Metric = 'Inventory rows'; Value = $inventory.Count }
