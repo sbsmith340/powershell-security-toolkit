@@ -34,6 +34,7 @@ A module, **`SecurityToolkit`**, where every function that makes a decision is *
 | `scripts/Invoke-AttributeHygieneReport.ps1` | AD hygiene report with a count per issue type |
 | `scripts/New-LabCodeSigningCert.ps1` | **Lab only**: self-signed signer to practice the AllSigned rollout |
 | `scripts/Build-AccessRegister.ps1` | Read-only reconciled access register: identity inventory vs. Entra ID users, groups, directory roles (active + PIM-eligible) and Azure RBAC (expanded through groups), with findings such as terminated-but-enabled, permanent Tier 0 roles, direct RBAC, stale accounts and orphaned or managed-identity assignments. Built for tenant-to-tenant migration due diligence |
+| `scripts/Compare-HireListToEntraExport.ps1` | Offline, no-consent companion: matches a hire/transfer list to Entra portal exports by name (exact, ambiguous, nickname-likely), attaches current roles and groups, and builds group and role mapping tables to fill in once instead of per person |
 | [`docs/AllSigned-rollout.md`](docs/AllSigned-rollout.md) | Phased plan: inventory → sign → pilot → rings → sustain, with the CIA risk view and a rollback |
 
 ## Example: deprovisioning SLA
