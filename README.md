@@ -33,6 +33,7 @@ A module, **`SecurityToolkit`**, where every function that makes a decision is *
 | `scripts/Invoke-DeprovisioningAudit.ps1` | Combines HR terminations with disable events (from CSV or Entra audit logs via Graph) and reports the SLA |
 | `scripts/Invoke-AttributeHygieneReport.ps1` | AD hygiene report with a count per issue type |
 | `scripts/New-LabCodeSigningCert.ps1` | **Lab only**: self-signed signer to practice the AllSigned rollout |
+| `scripts/Build-AccessRegister.ps1` | Read-only reconciled access register: identity inventory vs. Entra ID users, groups, directory roles (active + PIM-eligible) and Azure RBAC (expanded through groups), with findings such as terminated-but-enabled, permanent Tier 0 roles, direct RBAC, stale accounts and orphaned or managed-identity assignments. Built for tenant-to-tenant migration due diligence |
 | [`docs/AllSigned-rollout.md`](docs/AllSigned-rollout.md) | Phased plan: inventory → sign → pilot → rings → sustain, with the CIA risk view and a rollback |
 
 ## Example: deprovisioning SLA
