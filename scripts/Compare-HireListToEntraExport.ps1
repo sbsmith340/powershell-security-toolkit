@@ -90,6 +90,13 @@ function Add-ToIndex {
     $Index[$Key].Add($Value)
 }
 
+function Get-IndexHits {
+    # Always returns an array (possibly empty) of the values stored under $Key.
+    param([hashtable]$Index, [string]$Key)
+    if (-not $Key -or -not $Index.ContainsKey($Key)) { return ,([object[]]@()) }
+    return ,([object[]]$Index[$Key].ToArray())
+}
+
 function Import-RequiredCsv {
     param([string]$Path, [string]$Label)
     if (-not (Test-Path $Path)) { throw "$Label not found: $Path" }
@@ -198,22 +205,26 @@ foreach ($h in $hires) {
     $last  = Get-Value $h $hLast
     $fk = Get-NameKey $first; $lk = Get-NameKey $last
 
-    $status = 'No match'; $found = @()
-    $exact = @($byFullName["$fk|$lk"])   | Where-Object { $_ }
-    $disp  = @($byDisplay["$fk$lk"])     | Where-Object { $_ }
-    if (@($exact).Count -eq 1)      { $status = 'Exact'; $found = @($exact) }
-    elseif (@($exact).Count -gt 1)  { $status = 'Ambiguous'; $found = @($exact) }
-    elseif (@($disp).Count -eq 1)   { $status = 'Exact'; $found = @($disp) }
-    elseif (@($disp).Count -gt 1)   { $status = 'Ambiguous'; $found = @($disp) }
-    elseif ($lk -and $fk) {
+    # Windows PowerShell 5.1 (incl. ISE) throws "The argument types do not match" in loops when a
+    # variable switches between $null / single object / array. Keep every lookup result an [object[]].
+    $status = 'No match'
+    [object[]]$found = @()
+    [object[]]$exact = Get-IndexHits $byFullName "$fk|$lk"
+    [object[]]$disp  = Get-IndexHits $byDisplay "$fk$lk"
+    [object[]]$near  = @()
+    if ($lk -and $fk) {
         $initial = $fk.Substring(0, 1)
-        $near = @($bySurname[$lk] | Where-Object { $_ -and (Get-NameKey $_.Given).StartsWith($initial) })
-        if ($near.Count -eq 1)     { $status = 'Likely (review)';   $found = $near }
-        elseif ($near.Count -gt 1) { $status = 'Possible (review)'; $found = $near }
+        $near = @((Get-IndexHits $bySurname $lk) | Where-Object { (Get-NameKey $_.Given).StartsWith($initial) })
     }
+    if ($exact.Count -eq 1)     { $status = 'Exact';             $found = $exact }
+    elseif ($exact.Count -gt 1) { $status = 'Ambiguous';         $found = $exact }
+    elseif ($disp.Count -eq 1)  { $status = 'Exact';             $found = $disp }
+    elseif ($disp.Count -gt 1)  { $status = 'Ambiguous';         $found = $disp }
+    elseif ($near.Count -eq 1)  { $status = 'Likely (review)';   $found = $near }
+    elseif ($near.Count -gt 1)  { $status = 'Possible (review)'; $found = $near }
 
     $u = if ($found.Count -eq 1) { $found[0] } else { $null }
-    $roles = @(); $groups = @()
+    [object[]]$roles = @(); [object[]]$groups = @()
     if ($u) {
         foreach ($k in @($u.UPN.ToLower(), $u.DisplayName.ToLower())) {
             if ($k -and $rolesByPrincipal.ContainsKey($k)) { $roles += $rolesByPrincipal[$k] }
