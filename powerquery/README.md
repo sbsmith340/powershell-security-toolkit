@@ -6,7 +6,8 @@ each file by a tag in its name, so any prefix works (e.g. `Org_HireMatch_All_202
 
 | File tag | Contents |
 |---|---|
-| `_HireMatch_` | Output of `scripts/Compare-HireListToEntraExport.ps1` (Register.csv) |
+| `_HireRegister_` | Hire/transfer list (needs first and last name columns; optional `Karna UPN` column to override a match) |
+| `_EntraUsers_` | Entra admin center > Users > Download users |
 | `_Entra_RBAC_` | Entra role assignments, active + eligible |
 | `_Azure_` | Azure IAM "Download role assignments", one file per subscription |
 | `_GroupMembers_<Group Name>_` | Optional: Entra group "Download members", one file per group |

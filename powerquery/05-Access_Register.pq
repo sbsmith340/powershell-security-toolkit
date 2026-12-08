@@ -1,18 +1,66 @@
 let
     H = Helpers,
-    Reg = H[LatestByTag]("HireMatch"),
-    Keyed = Table.AddColumn(Reg, "Source_UPN_Final", each if H[Lower]([Reviewer_Confirmed_UPN]) <> "" then H[Lower]([Reviewer_Confirmed_UPN]) else H[Lower]([Source_UPN]), type text),
+    NK = (v) => Text.Select(Text.Lower(if v = null then "" else Text.From(v)), {"a".."z"}),
+
+    // Hire list (one row per person moving over) - matched by first + last name
+    Hires = H[LatestByTag]("HireRegister"),
+    HF = H[FindCol](Hires, {"first name", "firstname", "first"}, true),
+    HL = H[FindCol](Hires, {"last name", "lastname", "last", "surname"}, true),
+    HO = H[FindCol](Hires, {"Karna UPN", "Karna_UPN", "Source UPN", "Source_UPN", "Confirmed UPN"}, false),
+
+    // Entra user export
+    EUraw = H[LatestByTag]("EntraUsers"),
+    EF = (c, req) => H[FindCol](EUraw, c, req),
+    EU0 = Table.FromColumns({
+            Table.Column(EUraw, EF({"userPrincipalName", "User principal name", "UPN"}, true)),
+            H[ColOrBlank](EUraw, EF({"givenName", "First name", "Given name"}, false)),
+            H[ColOrBlank](EUraw, EF({"surname", "Last name"}, false)),
+            H[ColOrBlank](EUraw, EF({"displayName", "Display name"}, false)),
+            H[ColOrBlank](EUraw, EF({"accountEnabled", "Account enabled"}, false)),
+            H[ColOrBlank](EUraw, EF({"department", "Department"}, false)),
+            H[ColOrBlank](EUraw, EF({"jobTitle", "Job title"}, false)),
+            H[ColOrBlank](EUraw, EF({"userType", "User type"}, false))
+        }, {"UPN", "Given", "Surname", "Display", "Enabled", "Department", "Title", "UserType"}),
+    EU1 = Table.SelectRows(EU0, each H[Lower]([UserType]) <> "guest"),
+    EU = Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(EU1,
+            "GKey", each NK([Given])), "SKey", each NK([Surname])), "Key", each NK([Given]) & "|" & NK([Surname])), "DKey", each NK([Display])),
+
+    // Match each hire
+    Matched = Table.AddColumn(Hires, "M", each
+        let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)),
+            ov = if HO = null then "" else H[Lower](Record.Field(_, HO)),
+            ex = Table.SelectRows(EU, (u) => u[Key] = fk & "|" & lk),
+            di = Table.SelectRows(EU, (u) => u[DKey] = fk & lk),
+            nr = Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[SKey] = lk and Text.StartsWith(u[GKey], Text.Start(fk, 1))),
+            hits = if Table.RowCount(ex) > 0 then ex else if Table.RowCount(di) > 0 then di else nr,
+            n = Table.RowCount(hits),
+            status = if ov <> "" then "Confirmed (manual)"
+                     else if Table.RowCount(ex) > 0 or Table.RowCount(di) > 0 then (if n = 1 then "Exact" else "Ambiguous")
+                     else if n = 1 then "Likely (review)" else if n > 1 then "Possible (review)" else "No match"
+        in [Match_Status = status,
+            Source_UPN_Final = if ov <> "" then ov else if n = 1 then H[Lower](hits{0}[UPN]) else "",
+            Candidates = if ov = "" and n > 1 then Text.Combine(List.Transform(Table.ToRecords(hits), (r) => r[Display] & " <" & r[UPN] & ">"), "; ") else ""]),
+    Keyed = Table.ExpandRecordColumn(Matched, "M", {"Match_Status", "Source_UPN_Final", "Candidates"}),
+    EUk = Table.AddColumn(EU, "UPNKey", each H[Lower]([UPN])),
+    M0 = Table.NestedJoin(Keyed, {"Source_UPN_Final"}, EUk, {"UPNKey"}, "E", JoinKind.LeftOuter),
+    X0 = Table.ExpandTableColumn(M0, "E", {"Enabled", "Department", "Title"}, {"Source_Enabled", "Source_Department", "Source_Title"}),
+
+    // Entra roles (active + eligible)
     RoleSum = Table.Group(Entra_Roles, {"UPN"}, {
         {"Entra_Active_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each not Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text},
         {"Entra_Eligible_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text}}),
-    M1 = Table.NestedJoin(Keyed, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
+    M1 = Table.NestedJoin(X0, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
     X1 = Table.ExpandTableColumn(M1, "R", {"Entra_Active_Roles", "Entra_Eligible_Roles"}),
+
+    // Azure RBAC - direct
     Fmt = (r) => r[Role] & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & r[File_Label] & "]",
     AzSum = Table.Group(Table.SelectRows(Azure_All, each [PrincipalType] = "user"), {"UPN"}, {
         {"Azure_Direct_Assignments", each List.Count(List.Distinct(List.Transform(Table.ToRecords(_), (r) => r[Role] & "|" & r[Scope]))), Int64.Type},
         {"Azure_Direct_Roles", each Text.Combine(List.Distinct(List.Transform(Table.ToRecords(_), Fmt)), "; "), type text}}),
     M2 = Table.NestedJoin(X1, {"Source_UPN_Final"}, AzSum, {"UPN"}, "A", JoinKind.LeftOuter),
     X2 = Table.ExpandTableColumn(M2, "A", {"Azure_Direct_Assignments", "Azure_Direct_Roles"}),
+
+    // Azure RBAC - through groups (needs _GroupMembers_ files; empty until added)
     GA = Table.AddColumn(Table.SelectRows(Azure_All, each [PrincipalType] = "group"), "GroupKey", each H[Lower]([Principal])),
     GM = Table.AddColumn(Group_Members, "GroupKey", each H[Lower]([Group])),
     J = Table.NestedJoin(GA, {"GroupKey"}, GM, {"GroupKey"}, "M", JoinKind.Inner),
@@ -20,10 +68,10 @@ let
     ViaSum = Table.Group(JX, {"UPN"}, {{"Azure_Via_Group", each Text.Combine(List.Distinct(List.Transform(Table.ToRecords(_), (r) => Fmt(r) & " via " & r[Principal])), "; "), type text}}),
     M3 = Table.NestedJoin(X2, {"Source_UPN_Final"}, ViaSum, {"UPN"}, "V", JoinKind.LeftOuter),
     X3 = Table.ExpandTableColumn(M3, "V", {"Azure_Via_Group"}),
+
     Flag = Table.AddColumn(X3, "Admin_Review_Required", each
         let az = H[Lower]([Azure_Direct_Roles]) & " " & H[Lower]([Azure_Via_Group])
         in if H[Lower]([Entra_Active_Roles]) <> "" or H[Lower]([Entra_Eligible_Roles]) <> "" or Text.Contains(az, "owner") or Text.Contains(az, "contributor") or Text.Contains(az, "user access administrator") then "Yes" else "No", type text),
-    Blanks = List.Accumulate({"Decision", "Target_Role", "Target_Groups", "Reviewer", "Review_Date"}, Flag, (t, c) => Table.AddColumn(t, c, each "", type text)),
-    Result = Table.RemoveColumns(Blanks, {"Source_Roles", "Source_Groups"}, MissingField.Ignore)
+    Result = List.Accumulate({"Decision", "Target_Role", "Target_Groups", "Reviewer", "Review_Date"}, Flag, (t, c) => Table.AddColumn(t, c, each "", type text))
 in
     Result
