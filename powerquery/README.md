@@ -1,0 +1,16 @@
+# Access register - Power Query (Excel)
+
+Builds a consolidated access register from portal exports with no scripts, no admin rights and no Graph consent.
+Every query reads CSV files from `C:\Migration\Consolidate\` (edit `Root` in 01-Helpers to change it) and finds
+each file by a tag in its name, so any prefix works (e.g. `Org_HireMatch_All_20261207.csv`).
+
+| File tag | Contents |
+|---|---|
+| `_HireMatch_` | Output of `scripts/Compare-HireListToEntraExport.ps1` (Register.csv) |
+| `_Entra_RBAC_` | Entra role assignments, active + eligible |
+| `_Azure_` | Azure IAM "Download role assignments", one file per subscription |
+| `_GroupMembers_<Group Name>_` | Optional: Entra group "Download members", one file per group |
+
+Create each file as an Excel Blank Query (Data > Get Data > From Other Sources > Blank Query > Advanced Editor),
+in numeric order, and name the query after the file without the number (e.g. `Helpers`, `Azure_All`).
+Load `Access_Register`, `Azure_By_Subscription` and `Azure_Group_Assignments` as tables; the rest as connections only.
