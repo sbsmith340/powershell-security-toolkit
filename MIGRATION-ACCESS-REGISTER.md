@@ -7,6 +7,7 @@ Open each link, click **Raw**, Ctrl+A, Ctrl+C.
 |---|---|---|
 | Group members for every group | Azure Cloud Shell (Bash) | `cloudshell/export-group-members.sh` |
 | Every user's groups (optional) | Azure Cloud Shell (Bash) | `cloudshell/export-user-groups.sh` |
+| Eligible (PIM) Azure roles at every level | Azure Cloud Shell (Bash) | `cloudshell/export-azure-eligible.sh` |
 | Azure role assignments (evidence) | Resource Graph Explorer | `kql/azure-role-assignments.kql` |
 | Subscription inventory | Resource Graph Explorer | `kql/azure-subscription-inventory.kql` |
 | Key Vault permission model | Resource Graph Explorer | `kql/keyvault-permission-model.kql` |
