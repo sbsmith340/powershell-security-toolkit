@@ -70,7 +70,7 @@ let
     J = Table.NestedJoin(GA, {"GroupKey"}, GMk, {"GroupKey"}, "M", JoinKind.Inner),
     Via = Table.Buffer(Table.ExpandTableColumn(Table.RemoveColumns(J, {"UPN"}), "M", {"UPN"})),
     GM = Table.Buffer(Group_Members),
-    Fmt = (r) => r[Role] & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & r[File_Label] & "]",
+    Fmt = (r) => r[Role] & (if r[AssignmentState] = "Eligible" then " (Eligible)" else "") & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & r[File_Label] & "]",
 
     // 3) Roles, Azure access and groups across ALL of the person's accounts.
     //    Anything that comes from a secondary account is tagged {account@domain}.
