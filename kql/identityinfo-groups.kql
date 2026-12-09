@@ -1,0 +1,5 @@
+// Microsoft Sentinel / Log Analytics: per-user groups (only populated if UEBA is enabled).
+IdentityInfo
+| where TimeGenerated > ago(14d)
+| summarize arg_max(TimeGenerated, *) by AccountUPN
+| project AccountUPN, GroupMembership
