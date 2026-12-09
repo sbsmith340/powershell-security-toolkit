@@ -1,6 +1,6 @@
 let
     Grouped = Table.Group(Azure_All, {"File_Label"}, {
-        {"SubscriptionId", each List.First(List.Select(List.Distinct([SubscriptionId]), each _ <> "Above subscription (MG/root)"), ""), type text},
+        {"SubscriptionId", each List.First(List.Select(List.Distinct([SubscriptionId]), each _ <> "Above subscription (MG/root)" and _ <> ""), ""), type text},
         {"Total_Assignments", each Table.RowCount(_), Int64.Type},
         {"Owners", each Text.Combine(List.Distinct(Table.SelectRows(_, each [Role] = "Owner")[Principal]), "; "), type text},
         {"User_Access_Admins", each Text.Combine(List.Distinct(Table.SelectRows(_, each [Role] = "User Access Administrator")[Principal]), "; "), type text},

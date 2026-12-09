@@ -3,22 +3,29 @@ let
     Files = H[FilesByTag]("Azure"),
     WithT = Table.AddColumn(Files, "T", each
         let fileName = [Name],
-            label = H[AfterTag](fileName, [Extension], "Azure"),
+            labelRaw = H[AfterTag](fileName, [Extension], "Azure"),
+            // "Analytics-Eligible" -> label "Analytics", so eligible roles stay with their own subscription
+            label = if Text.EndsWith(Text.Lower(labelRaw), "-eligible") then Text.Start(labelRaw, Text.Length(labelRaw) - 9) else labelRaw,
             raw = H[ReadCsv]([Content]),
             F = (c, req) => H[FindCol](raw, c, req),
-            stateCol = F({"State", "Assignment state", "AssignmentState", "Assignment type", "AssignmentType", "Membership"}, false),
-            defaultState = if Text.Contains(Text.Lower(label), "eligible") then "Eligible" else "Active",
+            // "Membership" (Direct / Group / Inherited) is NOT active-vs-eligible, so it is never used as the state.
+            stateCol = F({"Assignment state", "AssignmentState", "State", "Assignment type", "AssignmentType"}, false),
+            defaultState = if Text.Contains(Text.Lower(labelRaw), "eligible") then "Eligible" else "Active",
             t = Table.FromColumns({
                     H[ColOrBlank](raw, F({"SignInName", "Sign-in name", "SignIn name", "UserPrincipalName", "User principal name", "Principal name", "PrincipalName", "Email", "Principal email"}, false)),
                     Table.Column(raw, F({"DisplayName", "Display name", "Name", "Member", "Principal display name", "PrincipalDisplayName"}, true)),
                     Table.Column(raw, F({"ObjectType", "Object type", "Type", "Principal type", "PrincipalType", "Member type"}, true)),
                     Table.Column(raw, F({"RoleDefinitionName", "Role", "Role name", "RoleDefinitionDisplayName"}, true)),
                     Table.Column(raw, F({"Scope", "Resource ID", "ResourceId", "Resource"}, true)),
-                    if stateCol = null then List.Repeat({defaultState}, Table.RowCount(raw)) else Table.Column(raw, stateCol)
+                    // A file named "...-Eligible_..." is eligible by definition; otherwise use the state column if there is one.
+                    if defaultState = "Eligible" or stateCol = null then List.Repeat({defaultState}, Table.RowCount(raw)) else Table.Column(raw, stateCol)
                 }, {"UPN", "Principal", "PrincipalType", "Role", "Scope", "AssignmentState"}),
             t2 = Table.AddColumn(t, "SubscriptionId", each
-                    let s = Text.Split(if [Scope] = null then "" else [Scope], "/")
-                    in if List.Count(s) > 2 and Text.Lower(s{1}) = "subscriptions" then s{2} else "Above subscription (MG/root)", type text),
+                    let sc = if [Scope] = null then "" else Text.Trim(Text.From([Scope])),
+                        s = Text.Split(sc, "/")
+                    in if List.Count(s) > 2 and Text.Lower(s{1}) = "subscriptions" then s{2}
+                       else if Text.StartsWith(sc, "/") then "Above subscription (MG/root)"
+                       else "", type text),   // name-only resource (e.g. PIM "it-staff-vault"): subscription comes from the file label
             t3 = Table.AddColumn(Table.AddColumn(t2, "File_Label", each label, type text), "Source_File", each fileName, type text)
         in t3),
     Combined = Table.Combine(WithT[T]),
