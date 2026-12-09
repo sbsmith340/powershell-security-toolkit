@@ -17,13 +17,18 @@ let
         let raw = H[ReadCsv]([Content]),
             u = H[FindCol](raw, {"Karna_UPN", "AccountUPN", "AccountUpn", "UPN", "userPrincipalName", "User principal name"}, true),
             g = H[FindCol](raw, {"Groups", "GroupMembership", "Group", "Group name"}, true),
+            multi = List.Contains({"groups", "groupmembership"}, Text.Lower(Text.Trim(g))),
             t = Table.FromColumns({Table.Column(raw, u), Table.Column(raw, g)}, {"UPN", "GroupsRaw"}),
-            t2 = Table.AddColumn(t, "Group", each List.Select(List.Transform(
-                    Text.SplitAny(Text.Remove(if [GroupsRaw] = null then "" else Text.From([GroupsRaw]), {"[", "]", """"}), ";,"), Text.Trim), each _ <> "")),
+            // Multi-valued columns (Groups / GroupMembership) are split; a single-group column is kept whole.
+            t2 = Table.AddColumn(t, "Group", each
+                    let v = if [GroupsRaw] = null then "" else Text.From([GroupsRaw])
+                    in if multi
+                       then List.Select(List.Transform(Text.SplitAny(Text.Remove(v, {"[", "]", """"}), ";,"), Text.Trim), each _ <> "")
+                       else {Text.Trim(v)}),
             t3 = Table.ExpandListColumn(Table.RemoveColumns(t2, {"GroupsRaw"}), "Group")
         in t3),
     FromUserFiles = if Table.IsEmpty(UFiles) then #table({"UPN", "Group"}, {}) else Table.Combine(UT[T]),
-    Combined = Table.SelectRows(Table.Combine({FromGroupFiles, FromUserFiles}), each [Group] <> null and [Group] <> "" and [UPN] <> null and Text.Trim(Text.From([UPN])) <> ""),
+    Combined = Table.SelectRows(Table.Combine({FromGroupFiles, FromUserFiles}), each [Group] <> null and [Group] <> "" and [UPN] <> null and Text.Trim(Text.From([UPN])) <> "" and Text.Lower(Text.Trim(Text.From([UPN]))) <> "none"),
     Result = Table.Distinct(Table.TransformColumns(Combined, {{"UPN", H[Lower], type text}}))
 in
     Result
