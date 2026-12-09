@@ -14,7 +14,7 @@ let
         {"Entra_Active_Roles", "Entra admin roles held right now, across all their accounts; {account} shows which one", "Automatic"},
         {"Entra_Eligible_Roles", "Entra admin roles they can activate through PIM, across all their accounts", "Automatic"},
         {"Azure_Direct_Assignments", "Number of Azure roles assigned directly to any of their accounts", "Automatic"},
-        {"Azure_Direct_Roles", "Azure roles assigned directly: Role @ resource [subscription file] {account}", "Automatic"},
+        {"Azure_Direct_Roles", "Azure roles assigned directly, active and (Eligible): Role @ resource [subscription file] {account}", "Automatic"},
         {"Azure_Via_Group", "Azure roles received through group membership", "Automatic"},
         {"Admin_Review_Required", "Yes if they hold any admin-level role or have a separate admin account; needs explicit approval before anything carries over", "Automatic"},
         {"Decision", "What happens to this person's Karna access: Migrate as-is / Migrate reduced / Do not migrate / Needs review", "Reviewer"},
