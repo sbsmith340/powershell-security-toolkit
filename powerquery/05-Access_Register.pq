@@ -7,6 +7,7 @@ let
     HF = H[FindCol](Hires, {"first name", "firstname", "first"}, true),
     HL = H[FindCol](Hires, {"last name", "lastname", "last", "surname"}, true),
     HO = H[FindCol](Hires, {"Karna UPN", "Karna_UPN", "Source UPN", "Source_UPN", "Confirmed UPN"}, false),
+    HA = H[FindCol](Hires, {"Other Karna Accounts", "Other Accounts", "Additional Accounts", "Admin Accounts", "ADP Accounts", "Privileged Accounts"}, false),
 
     // Entra user export
     EUraw = H[LatestByTag]("EntraUsers"),
@@ -22,10 +23,11 @@ let
             H[ColOrBlank](EUraw, EF({"userType", "User type"}, false))
         }, {"UPN", "Given", "Surname", "Display", "Enabled", "Department", "Title", "UserType"}),
     EU1 = Table.SelectRows(EU0, each H[Lower]([UserType]) <> "guest"),
-    EU = Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(EU1,
-            "GKey", each NK([Given])), "SKey", each NK([Surname])), "Key", each NK([Given]) & "|" & NK([Surname])), "DKey", each NK([Display])),
+    EU = Table.Buffer(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(EU1,
+            "GKey", each NK([Given])), "SKey", each NK([Surname])), "Key", each NK([Given]) & "|" & NK([Surname])),
+            "DKey", each NK([Display])), "LKey", each NK(Text.BeforeDelimiter(Text.From([UPN]), "@")))),
 
-    // Match each hire
+    // 1) Primary account match
     Matched = Table.AddColumn(Hires, "M", each
         let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)),
             ov = if HO = null then "" else H[Lower](Record.Field(_, HO)),
@@ -41,44 +43,66 @@ let
             Source_UPN_Final = if ov <> "" then ov else if n = 1 then H[Lower](hits{0}[UPN]) else "",
             Candidates = if ov = "" and n > 1 then Text.Combine(List.Transform(Table.ToRecords(hits), (r) => r[Display] & " <" & r[UPN] & ">"), "; ") else ""]),
     Keyed = Table.ExpandRecordColumn(Matched, "M", {"Match_Status", "Source_UPN_Final", "Candidates"}),
+
+    // 2) Other accounts owned by the same person (admin / ADP accounts) - automatic + manual column
+    WithAccts = Table.AddColumn(Keyed, "Accts", each
+        let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)), p = [Source_UPN_Final],
+            fi = Text.Start(fk, 1),
+            auto = if p = "" or fk = "" or lk = "" then {} else
+                Table.SelectRows(EU, (u) => H[Lower](u[UPN]) <> p and (
+                    (Text.Contains(u[DKey], fk) and Text.Contains(u[DKey], lk)) or
+                    (Text.Contains(u[LKey], lk) and (Text.Contains(u[LKey], fk) or Text.Contains(u[LKey], fi & lk))) or
+                    ((Text.Contains(u[DKey], fk) or Text.Contains(u[LKey], fk)) and
+                        (Text.Contains(u[DKey], "adp") or Text.Contains(u[LKey], "adp") or Text.Contains(u[DKey], "admin") or Text.Contains(u[LKey], "adm")))
+                ))[UPN],
+            manual = if HA = null then {} else List.Select(List.Transform(Text.SplitAny(H[Lower](Record.Field(_, HA)), ";, "), Text.Trim), each _ <> "")
+        in List.Distinct(List.Select({p} & List.Transform(auto, H[Lower]) & manual, each _ <> ""))),
+
     EUk = Table.AddColumn(EU, "UPNKey", each H[Lower]([UPN])),
-    M0 = Table.NestedJoin(Keyed, {"Source_UPN_Final"}, EUk, {"UPNKey"}, "E", JoinKind.LeftOuter),
+    M0 = Table.NestedJoin(WithAccts, {"Source_UPN_Final"}, EUk, {"UPNKey"}, "E", JoinKind.LeftOuter),
     X0 = Table.ExpandTableColumn(M0, "E", {"Enabled", "Department", "Title"}, {"Source_Enabled", "Source_Department", "Source_Title"}),
 
-    // Karna group memberships (from _UserGroups_ or _GroupMembers_ files; blank until one is added)
-    GroupSum = Table.Group(Group_Members, {"UPN"}, {
-        {"Karna_Groups", each Text.Combine(List.Sort(List.Distinct([Group])), "; "), type text},
-        {"Karna_Group_Count", each List.Count(List.Distinct([Group])), Int64.Type}}),
-    M0b = Table.NestedJoin(X0, {"Source_UPN_Final"}, GroupSum, {"UPN"}, "G", JoinKind.LeftOuter),
-    X0b = Table.ExpandTableColumn(M0b, "G", {"Karna_Groups", "Karna_Group_Count"}),
-
-    // Entra roles (active + eligible)
-    RoleSum = Table.Group(Entra_Roles, {"UPN"}, {
-        {"Entra_Active_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each not Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text},
-        {"Entra_Eligible_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text}}),
-    M1 = Table.NestedJoin(X0b, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
-    X1 = Table.ExpandTableColumn(M1, "R", {"Entra_Active_Roles", "Entra_Eligible_Roles"}),
-
-    // Azure RBAC - direct
-    Fmt = (r) => r[Role] & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & r[File_Label] & "]",
-    AzSum = Table.Group(Table.SelectRows(Azure_All, each [PrincipalType] = "user"), {"UPN"}, {
-        {"Azure_Direct_Assignments", each List.Count(List.Distinct(List.Transform(Table.ToRecords(_), (r) => r[Role] & "|" & r[Scope]))), Int64.Type},
-        {"Azure_Direct_Roles", each Text.Combine(List.Distinct(List.Transform(Table.ToRecords(_), Fmt)), "; "), type text}}),
-    M2 = Table.NestedJoin(X1, {"Source_UPN_Final"}, AzSum, {"UPN"}, "A", JoinKind.LeftOuter),
-    X2 = Table.ExpandTableColumn(M2, "A", {"Azure_Direct_Assignments", "Azure_Direct_Roles"}),
-
-    // Azure RBAC - through groups (needs _GroupMembers_ files; empty until added)
+    // Lookup tables
+    Roles = Table.Buffer(Entra_Roles),
+    AzU = Table.Buffer(Table.SelectRows(Azure_All, each [PrincipalType] = "user")),
     GA = Table.AddColumn(Table.SelectRows(Azure_All, each [PrincipalType] = "group"), "GroupKey", each H[Lower]([Principal])),
-    GM = Table.AddColumn(Group_Members, "GroupKey", each H[Lower]([Group])),
-    J = Table.NestedJoin(GA, {"GroupKey"}, GM, {"GroupKey"}, "M", JoinKind.Inner),
-    JX = Table.ExpandTableColumn(Table.RemoveColumns(J, {"UPN"}), "M", {"UPN"}),
-    ViaSum = Table.Group(JX, {"UPN"}, {{"Azure_Via_Group", each Text.Combine(List.Distinct(List.Transform(Table.ToRecords(_), (r) => Fmt(r) & " via " & r[Principal])), "; "), type text}}),
-    M3 = Table.NestedJoin(X2, {"Source_UPN_Final"}, ViaSum, {"UPN"}, "V", JoinKind.LeftOuter),
-    X3 = Table.ExpandTableColumn(M3, "V", {"Azure_Via_Group"}),
+    GMk = Table.AddColumn(Group_Members, "GroupKey", each H[Lower]([Group])),
+    J = Table.NestedJoin(GA, {"GroupKey"}, GMk, {"GroupKey"}, "M", JoinKind.Inner),
+    Via = Table.Buffer(Table.ExpandTableColumn(Table.RemoveColumns(J, {"UPN"}), "M", {"UPN"})),
+    GM = Table.Buffer(Group_Members),
+    Fmt = (r) => r[Role] & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & r[File_Label] & "]",
 
-    Flag = Table.AddColumn(X3, "Admin_Review_Required", each
+    // 3) Roles, Azure access and groups across ALL of the person's accounts.
+    //    Anything that comes from a secondary account is tagged {account@domain}.
+    Info = Table.AddColumn(X0, "I", each
+        let p = [Source_UPN_Final], accts = [Accts],
+            L = (u) => if u = p then "" else " {" & u & "}",
+            J2 = (lst, f) => Text.Combine(List.Distinct(List.Transform(lst, f)), "; "),
+            rr  = Table.ToRecords(Table.SelectRows(Roles, (r) => List.Contains(accts, r[UPN]))),
+            act = List.Select(rr, (r) => not Text.Contains(H[Lower](r[Assignment]), "elig")),
+            eli = List.Select(rr, (r) => Text.Contains(H[Lower](r[Assignment]), "elig")),
+            az  = Table.ToRecords(Table.SelectRows(AzU, (r) => List.Contains(accts, r[UPN]))),
+            via = Table.ToRecords(Table.SelectRows(Via, (r) => List.Contains(accts, r[UPN]))),
+            gr  = Table.ToRecords(Table.SelectRows(GM, (r) => List.Contains(accts, r[UPN])))
+        in [
+            Other_Accounts = Text.Combine(List.RemoveItems(accts, {p}), "; "),
+            Account_Count = List.Count(accts),
+            Karna_Groups = J2(gr, (r) => r[Group] & L(r[UPN])),
+            Karna_Group_Count = List.Count(List.Distinct(List.Transform(gr, (r) => r[Group]))),
+            Entra_Active_Roles = J2(act, (r) => r[Role] & L(r[UPN])),
+            Entra_Eligible_Roles = J2(eli, (r) => r[Role] & L(r[UPN])),
+            Azure_Direct_Assignments = List.Count(List.Distinct(List.Transform(az, (r) => r[UPN] & "|" & r[Role] & "|" & Text.From(r[Scope])))),
+            Azure_Direct_Roles = J2(az, (r) => Fmt(r) & L(r[UPN])),
+            Azure_Via_Group = J2(via, (r) => Fmt(r) & " via " & r[Principal] & L(r[UPN]))
+        ]),
+    X = Table.ExpandRecordColumn(Table.RemoveColumns(Info, {"Accts"}), "I",
+        {"Other_Accounts", "Account_Count", "Karna_Groups", "Karna_Group_Count", "Entra_Active_Roles", "Entra_Eligible_Roles",
+         "Azure_Direct_Assignments", "Azure_Direct_Roles", "Azure_Via_Group"}),
+
+    Flag = Table.AddColumn(X, "Admin_Review_Required", each
         let az = H[Lower]([Azure_Direct_Roles]) & " " & H[Lower]([Azure_Via_Group])
-        in if H[Lower]([Entra_Active_Roles]) <> "" or H[Lower]([Entra_Eligible_Roles]) <> "" or Text.Contains(az, "owner") or Text.Contains(az, "contributor") or Text.Contains(az, "user access administrator") then "Yes" else "No", type text),
+        in if H[Lower]([Entra_Active_Roles]) <> "" or H[Lower]([Entra_Eligible_Roles]) <> "" or H[Lower]([Other_Accounts]) <> ""
+              or Text.Contains(az, "owner") or Text.Contains(az, "contributor") or Text.Contains(az, "user access administrator") then "Yes" else "No", type text),
     Result = List.Accumulate({"Decision", "Target_Role", "Target_Groups", "Reviewer", "Review_Date"}, Flag, (t, c) => Table.AddColumn(t, c, each "", type text))
 in
     Result
