@@ -1,7 +1,7 @@
 // Column_Guide: what each Access_Register column means and who fills it in.
 let
     Result = #table(type table [Column = text, Meaning = text, Filled_By = text], {
-        {"Match_Status", "How the hire was matched to their main Karna account: Exact, Ambiguous, Likely (review), Possible (review), No match, Confirmed (manual)", "Automatic"},
+        {"Match_Status", "How the hire was matched to their main Karna account: Exact, Ambiguous, Likely (review), Possible (review), No match, Confirmed (manual), No Karna account (confirmed)", "Automatic"},
         {"Source_UPN_Final", "The person's main Karna sign-in (email); when several match, the plain account is chosen over suffix accounts like _adp", "Automatic"},
         {"Candidates", "Possible Karna accounts when more than one matched; put the right one in a 'Karna UPN' column on the hire list", "Automatic"},
         {"Source_Enabled", "Whether the main Karna account is enabled", "Automatic"},
