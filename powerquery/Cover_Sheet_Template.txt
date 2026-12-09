@@ -1,0 +1,39 @@
+[SOURCE ORG] to [TARGET ORG] Migration - Reconciled Access Register
+Prepared by: [NAME]    Date: [DATE]    Ticket: [TICKET #]
+
+SCOPE
+Employees of [SOURCE ORG] hired by [TARGET ORG] (per the hire list), including every [SOURCE ORG] account each person owns (standard and admin accounts, active or disabled).
+
+SOURCES (read-only, pulled [DATES])
+- Entra ID user export
+- Entra ID role assignments (active and eligible)
+- Entra ID group memberships (all groups, via Azure CLI under Global Reader)
+- Azure IAM role assignments for [N] subscriptions
+- PIM-eligible Azure role assignments (subscription, resource group and resource level)
+
+SHEETS
+Access_Register - the deliverable, one row per hire
+Azure_RBAC_Detail - every Azure role assignment (active and eligible)
+Entra_Roles_Detail - every Entra role assignment (active and eligible)
+Group_Membership_Detail - every group and its members
+Azure_By_Subscription - owners and access summary per subscription
+Column_Guide - what each Access_Register column means
+
+LIMITATIONS
+1. One subscription is a CSP subscription owned by the CSP partner [CSP PARTNER] (Admin On Behalf Of). Role assignments were captured only for resources visible to the assessor. [CONTACT] (User Access Administrator) is the point of contact to clarify access gaps on this subscription.
+2. [N] hires could not be matched automatically because their names differ between the hire list and Entra ID. They are flagged in Review_Notes for manual confirmation before migration.
+3. Group memberships are direct; nested groups are listed under their own names.
+4. Entra roles assigned to groups are shown as group membership, not expanded per user.
+5. Local administrator rights inside virtual machine operating systems are not visible in Azure and were not assessed.
+
+KEY FINDINGS
+1. Several transferring employees hold separate privileged admin accounts. These require explicit approval before any access carries over.
+2. Disabled legacy admin accounts still exist and should be confirmed for deletion.
+3. A third party (the CSP partner) holds standing Owner access to a subscription through the CSP relationship.
+4. The CSP subscription cannot be moved by changing its directory; its resources must be redeployed or the move coordinated with the CSP partner.
+
+RECOMMENDATIONS
+- Grant privileged roles in [TARGET ORG] as PIM-eligible only, not permanent.
+- Do not migrate admin accounts automatically; approve each one.
+- Review the CSP partner's access at cutover.
+- Confirm the flagged hires (Review_Notes) before provisioning.
