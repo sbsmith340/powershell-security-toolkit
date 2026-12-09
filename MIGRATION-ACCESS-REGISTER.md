@@ -9,6 +9,8 @@ Open each link, click **Raw**, Ctrl+A, Ctrl+C.
 | Every user's groups (optional) | Azure Cloud Shell (Bash) | `cloudshell/export-user-groups.sh` |
 | Azure role assignments (evidence) | Resource Graph Explorer | `kql/azure-role-assignments.kql` |
 | Subscription inventory | Resource Graph Explorer | `kql/azure-subscription-inventory.kql` |
+| Key Vault permission model | Resource Graph Explorer | `kql/keyvault-permission-model.kql` |
+| Key Vault access policies (only if any vault shows rbacEnabled = false) | Resource Graph Explorer | `kql/keyvault-access-policies.kql` |
 
 Download Cloud Shell output: toolbar > Manage files > Download > type the file name.
 Save everything into `C:\Migration\Consolidate\`.
