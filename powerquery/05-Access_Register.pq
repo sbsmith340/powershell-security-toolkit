@@ -59,7 +59,10 @@ let
         let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)), p = [Source_UPN_Final],
             fi = Text.Start(fk, 1),
             auto = if p = "" or fk = "" or lk = "" then {} else
-                Table.SelectRows(EU, (u) => u[UPNKey] <> p and (
+                Table.SelectRows(EU, (u) => u[UPNKey] <> p
+                    // guard: if the account records a first name, it must be this person's
+                    and (u[GKey] = "" or u[GKey] = fk or Text.Contains(u[DKey], fk))
+                    and (
                     (Text.Contains(u[Local], "_") and NK(Text.BeforeDelimiter(u[Local], "_")) = fi & lk) or
                     Text.StartsWith(u[LKey], fi & lk & "adp") or
                     Text.StartsWith(u[LKey], fi & lk & "adm") or
@@ -91,7 +94,7 @@ let
     GMk = Table.AddColumn(GMh, "GroupKey", each H[Lower]([Group])),
     J = Table.NestedJoin(GA, {"GroupKey"}, GMk, {"GroupKey"}, "M", JoinKind.Inner),
     Via = Table.Buffer(Table.ExpandTableColumn(Table.RemoveColumns(J, {"UPN"}), "M", {"UPN"})),
-    Fmt = (r) => r[Role] & (if r[AssignmentState] = "Eligible" then " (Eligible)" else "") & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & r[File_Label] & "]",
+    Fmt = (r) => r[Role] & (if r[AssignmentState] = "Eligible" then " (Eligible)" else "") & " @ " & (if r[Scope] = null then "" else List.Last(Text.Split(r[Scope], "/"))) & " [" & (if r[SubscriptionId] = "Above subscription (MG/root)" then "MG/root" else r[File_Label]) & "]",
 
     // 3) Roles, Azure access and groups across ALL of the person's accounts. Items from a secondary account end with {account}.
     Info = Table.AddColumn(X0, "I", each
