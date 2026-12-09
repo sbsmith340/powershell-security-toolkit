@@ -1,0 +1,12 @@
+// Azure Resource Graph Explorer: every vault access policy entry (one row per principal per vault).
+// objectId = the Entra object ID of the user, group or app; match it to the "id"/"Object ID" column of the Entra user export.
+resources
+| where type =~ "microsoft.keyvault/vaults"
+| where tobool(properties.enableRbacAuthorization) != true
+| mv-expand ap = properties.accessPolicies
+| project subscriptionId, resourceGroup, vault = name,
+          objectId = tostring(ap.objectId),
+          keys = strcat_array(ap.permissions.keys, ", "),
+          secrets = strcat_array(ap.permissions.secrets, ", "),
+          certificates = strcat_array(ap.permissions.certificates, ", ")
+| order by vault asc

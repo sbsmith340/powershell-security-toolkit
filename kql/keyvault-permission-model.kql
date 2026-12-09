@@ -1,0 +1,9 @@
+// Azure Resource Graph Explorer: which permission model each Key Vault uses.
+// rbacEnabled = true  -> access is granted with Azure roles (already in the IAM role-assignment downloads)
+// rbacEnabled = false -> access is granted with vault access policies (NOT in IAM downloads; run keyvault-access-policies.kql)
+resources
+| where type =~ "microsoft.keyvault/vaults"
+| project subscriptionId, resourceGroup, vault = name,
+          rbacEnabled = tobool(properties.enableRbacAuthorization),
+          accessPolicyCount = array_length(properties.accessPolicies)
+| order by rbacEnabled asc, vault asc
