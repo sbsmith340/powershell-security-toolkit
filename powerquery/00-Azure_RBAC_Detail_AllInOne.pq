@@ -49,7 +49,12 @@ let
             in t3),
         Combined = Table.Combine(WithT[T]),
         Typed = Table.TransformColumns(Combined, {{"UPN", H[Lower], type text}, {"PrincipalType", H[Lower], type text}}),
-        Result = Table.TransformColumns(Typed, {{"AssignmentState", each if Text.Contains(H[Lower](_), "elig") then "Eligible" else "Active", type text}})
+        Stated = Table.TransformColumns(Typed, {{"AssignmentState", each if Text.Contains(H[Lower](_), "elig") then "Eligible" else "Active", type text}}),
+        // If a role appears in a PIM eligible file, an unmarked copy of it in an IAM download is the same assignment:
+        // keep it once, as Eligible.
+        WithKey = Table.AddColumn(Stated, "DupKey", each H[Lower]([Principal]) & "|" & H[Lower]([UPN]) & "|" & H[Lower]([Role]) & "|" & H[Lower]([Scope]), type text),
+        EligKeys = List.Buffer(List.Distinct(Table.SelectRows(WithKey, each [AssignmentState] = "Eligible")[DupKey])),
+        Result = Table.RemoveColumns(Table.SelectRows(WithKey, each [AssignmentState] = "Eligible" or not List.Contains(EligKeys, [DupKey])), {"DupKey"})
         in
             Result,
     Result = Table.Sort(Table.SelectColumns(Azure_All, {"File_Label", "SubscriptionId", "Principal", "PrincipalType", "UPN", "Role", "AssignmentState", "Scope", "Source_File"}), {{"File_Label", Order.Ascending}, {"PrincipalType", Order.Ascending}, {"Principal", Order.Ascending}})
