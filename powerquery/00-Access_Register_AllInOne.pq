@@ -139,6 +139,22 @@ let
         HA = H[FindCol](Hires0, {"Other Karna Accounts", "Other Accounts", "Additional Accounts", "Admin Accounts", "ADP Accounts", "Privileged Accounts"}, false),
         Hires = Table.SelectRows(Hires0, each NK(Record.Field(_, HF)) <> "" or NK(Record.Field(_, HL)) <> ""),
 
+        // Optional corrections file ..._HireOverrides_<date>.csv  (first name, last name, Karna UPN, Other Karna Accounts, Note)
+        // Keeps the original hire list untouched. Karna UPN = "none" marks someone confirmed to have no Karna account.
+        OvFiles = H[FilesByTag]("HireOverrides"),
+        OvRaw = if Table.IsEmpty(OvFiles) then null else H[LatestByTag]("HireOverrides"),
+        OvTbl = if OvRaw = null then #table({"OKey", "OUPN", "OOther", "ONote"}, {}) else
+            let oF = H[FindCol](OvRaw, {"first name", "firstname", "first"}, true),
+                oL = H[FindCol](OvRaw, {"last name", "lastname", "last", "surname"}, true),
+                oU = H[FindCol](OvRaw, {"Karna UPN", "Karna_UPN", "UPN"}, false),
+                oA = H[FindCol](OvRaw, {"Other Karna Accounts", "Other Accounts"}, false),
+                oN = H[FindCol](OvRaw, {"Note", "Notes", "Reason"}, false)
+            in Table.Buffer(Table.FromColumns({
+                    List.Transform(Table.ToRecords(OvRaw), (r) => NK(Record.Field(r, oF)) & "|" & NK(Record.Field(r, oL))),
+                    H[ColOrBlank](OvRaw, oU), H[ColOrBlank](OvRaw, oA), H[ColOrBlank](OvRaw, oN)}, {"OKey", "OUPN", "OOther", "ONote"})),
+        OvFor = (fk as text, lk as text) => let m = Table.SelectRows(OvTbl, each [OKey] = fk & "|" & lk) in if Table.IsEmpty(m) then null else m{0},
+        NoAcctWords = {"none", "n/a", "na", "-", "no account", "no karna account"},
+
         // Entra user export
         EUraw = H[LatestByTag]("EntraUsers"),
         EF = (c, req) => H[FindCol](EUraw, c, req),
@@ -166,17 +182,21 @@ let
         Prefer = (t as table) as table => let m = Table.SelectRows(t, each not [Secondary]) in if Table.RowCount(m) > 0 then m else t,
         Matched = Table.AddColumn(Hires, "M", each
             let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)),
-                ov = if HO = null then "" else H[Lower](Record.Field(_, HO)),
+                o = OvFor(fk, lk),
+                ovFile = if o = null then "" else H[Lower](o[OUPN]),
+                ov = if ovFile <> "" then ovFile else if HO = null then "" else H[Lower](Record.Field(_, HO)),
+                noAcct = List.Contains(NoAcctWords, ov),
                 ex = Prefer(Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[Key] = fk & "|" & lk)),
                 di = Prefer(Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[DKey] = fk & lk)),
                 nr = Prefer(Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[SKey] = lk and Text.StartsWith(u[GKey], Text.Start(fk, 1)))),
                 hits = if Table.RowCount(ex) > 0 then ex else if Table.RowCount(di) > 0 then di else nr,
                 n = Table.RowCount(hits),
-                status = if ov <> "" then "Confirmed (manual)"
+                status = if noAcct then "No Karna account (confirmed)"
+                         else if ov <> "" then "Confirmed (manual)"
                          else if Table.RowCount(ex) > 0 or Table.RowCount(di) > 0 then (if n = 1 then "Exact" else "Ambiguous")
                          else if n = 1 then "Likely (review)" else if n > 1 then "Possible (review)" else "No match"
             in [Match_Status = status,
-                Source_UPN_Final = if ov <> "" then ov else if n = 1 then hits{0}[UPNKey] else "",
+                Source_UPN_Final = if noAcct then "" else if ov <> "" then ov else if n = 1 then hits{0}[UPNKey] else "",
                 Candidates = if ov = "" and n > 1 then Text.Combine(List.Transform(Table.ToRecords(hits), (r) => r[Display] & " <" & r[UPN] & ">"), "; ") else ""]),
         Keyed = Table.ExpandRecordColumn(Matched, "M", {"Match_Status", "Source_UPN_Final", "Candidates"}),
 
@@ -197,7 +217,9 @@ let
                         Text.StartsWith(u[LKey], fi & lk & "adm") or
                         (Text.Contains(u[DKey], fk & lk) and (Text.Contains(u[DKey], "adp") or Text.Contains(u[DKey], "admin")))
                     ))[UPNKey],
-                manual = if HA = null then {} else List.Select(List.Transform(Text.SplitAny(H[Lower](Record.Field(_, HA)), ";, "), Text.Trim), each _ <> ""),
+                o = OvFor(fk, lk),
+                manualText = (if HA = null then "" else H[Lower](Record.Field(_, HA))) & ";" & (if o = null then "" else H[Lower](o[OOther])),
+                manual = List.Select(List.Transform(Text.SplitAny(manualText, ";, "), Text.Trim), each _ <> ""),
                 // If the hire list names the other accounts, use only those (overrides automatic matching)
                 others = if List.IsEmpty(manual) then auto else manual
             in List.Distinct(List.Select({p} & others, each _ <> "")))),
@@ -248,7 +270,7 @@ let
                 Azure_Direct_Roles = J2(az, (r) => Fmt(r) & L(r[UPN])),
                 Azure_Via_Group = J2(via, (r) => Fmt(r) & " via " & r[Principal] & L(r[UPN])),
                 Review_Notes = Text.Combine(List.Select({
-                        if [Match_Status] = "Exact" or [Match_Status] = "Confirmed (manual)" then "" else "Main account not confirmed (" & [Match_Status] & ")",
+                        if List.Contains({"Exact", "Confirmed (manual)", "No Karna account (confirmed)"}, [Match_Status]) then "" else "Main account not confirmed (" & [Match_Status] & ")",
                         let sh = List.Select(accts, (a) => List.Contains(Shared, a))
                         in if List.IsEmpty(sh) then "" else "Also linked to another hire: " & Text.Combine(sh, ", ") & " - confirm owner"
                     }, (x) => x <> ""), " | ")
