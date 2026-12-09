@@ -45,11 +45,18 @@ let
     M0 = Table.NestedJoin(Keyed, {"Source_UPN_Final"}, EUk, {"UPNKey"}, "E", JoinKind.LeftOuter),
     X0 = Table.ExpandTableColumn(M0, "E", {"Enabled", "Department", "Title"}, {"Source_Enabled", "Source_Department", "Source_Title"}),
 
+    // Karna group memberships (from _UserGroups_ or _GroupMembers_ files; blank until one is added)
+    GroupSum = Table.Group(Group_Members, {"UPN"}, {
+        {"Karna_Groups", each Text.Combine(List.Sort(List.Distinct([Group])), "; "), type text},
+        {"Karna_Group_Count", each List.Count(List.Distinct([Group])), Int64.Type}}),
+    M0b = Table.NestedJoin(X0, {"Source_UPN_Final"}, GroupSum, {"UPN"}, "G", JoinKind.LeftOuter),
+    X0b = Table.ExpandTableColumn(M0b, "G", {"Karna_Groups", "Karna_Group_Count"}),
+
     // Entra roles (active + eligible)
     RoleSum = Table.Group(Entra_Roles, {"UPN"}, {
         {"Entra_Active_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each not Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text},
         {"Entra_Eligible_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text}}),
-    M1 = Table.NestedJoin(X0, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
+    M1 = Table.NestedJoin(X0b, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
     X1 = Table.ExpandTableColumn(M1, "R", {"Entra_Active_Roles", "Entra_Eligible_Roles"}),
 
     // Azure RBAC - direct
