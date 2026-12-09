@@ -143,15 +143,17 @@ let
         WithAccts = Table.AddColumn(Keyed, "Accts", each
             let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)), p = [Source_UPN_Final],
                 fi = Text.Start(fk, 1),
+                // Admin account naming: <first initial><last name>_adp  (e.g. jolson_adp@...). Last name must always match.
                 auto = if p = "" or fk = "" or lk = "" then {} else
                     Table.SelectRows(EU, (u) => H[Lower](u[UPN]) <> p and (
-                        (Text.Contains(u[DKey], fk) and Text.Contains(u[DKey], lk)) or
-                        (Text.Contains(u[LKey], lk) and (Text.Contains(u[LKey], fk) or Text.Contains(u[LKey], fi & lk))) or
-                        ((Text.Contains(u[DKey], fk) or Text.Contains(u[LKey], fk)) and
-                            (Text.Contains(u[DKey], "adp") or Text.Contains(u[LKey], "adp") or Text.Contains(u[DKey], "admin") or Text.Contains(u[LKey], "adm")))
+                        Text.StartsWith(u[LKey], fi & lk & "adp") or
+                        Text.StartsWith(u[LKey], fi & lk & "adm") or
+                        (Text.Contains(u[DKey], fk & lk) and (Text.Contains(u[DKey], "adp") or Text.Contains(u[DKey], "admin")))
                     ))[UPN],
-                manual = if HA = null then {} else List.Select(List.Transform(Text.SplitAny(H[Lower](Record.Field(_, HA)), ";, "), Text.Trim), each _ <> "")
-            in List.Distinct(List.Select({p} & List.Transform(auto, H[Lower]) & manual, each _ <> ""))),
+                manual = if HA = null then {} else List.Select(List.Transform(Text.SplitAny(H[Lower](Record.Field(_, HA)), ";, "), Text.Trim), each _ <> ""),
+                // If the hire list names the other accounts, use only those (overrides automatic matching)
+                others = if List.IsEmpty(manual) then List.Transform(auto, H[Lower]) else manual
+            in List.Distinct(List.Select({p} & others, each _ <> ""))),
 
         EUk = Table.AddColumn(EU, "UPNKey", each H[Lower]([UPN])),
         M0 = Table.NestedJoin(WithAccts, {"Source_UPN_Final"}, EUk, {"UPNKey"}, "E", JoinKind.LeftOuter),
