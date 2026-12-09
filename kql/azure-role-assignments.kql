@@ -1,0 +1,14 @@
+// Azure Resource Graph Explorer: every role assignment across the subscriptions you can read (object IDs, no names).
+authorizationresources
+| where type == "microsoft.authorization/roleassignments"
+| extend principalId = tostring(properties.principalId),
+         principalType = tostring(properties.principalType),
+         roleDefinitionId = tolower(tostring(properties.roleDefinitionId)),
+         scope = tostring(properties.scope)
+| join kind=leftouter (
+    authorizationresources
+    | where type == "microsoft.authorization/roledefinitions"
+    | extend roleDefinitionId = tolower(id), roleName = tostring(properties.roleName)
+    | project roleDefinitionId, roleName
+  ) on roleDefinitionId
+| project principalId, principalType, roleName, scope, subscriptionId

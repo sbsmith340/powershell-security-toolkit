@@ -1,0 +1,9 @@
+// Azure Resource Graph Explorer: subscription inventory (offerType CSP_ = cannot change directory; redeploy instead).
+resourcecontainers
+| where type == "microsoft.resources/subscriptions"
+| project subscriptionName = name, subscriptionId,
+          state = tostring(properties.state),
+          offerType = tostring(properties.subscriptionPolicies.quotaId),
+          managementGroup = tostring(properties.managementGroupAncestorsChain[0].displayName)
+| join kind=leftouter (resources | summarize resourceCount = count() by subscriptionId) on subscriptionId
+| project-away subscriptionId1
