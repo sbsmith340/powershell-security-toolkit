@@ -2,12 +2,12 @@
 let
     Result = #table(type table [Column = text, Meaning = text, Filled_By = text], {
         {"Match_Status", "How the hire was matched to their main Karna account: Exact, Ambiguous, Likely (review), Possible (review), No match, Confirmed (manual)", "Automatic"},
-        {"Source_UPN_Final", "The person's main Karna sign-in (email); admin accounts are never used here", "Automatic"},
+        {"Source_UPN_Final", "The person's main Karna sign-in (email); when several match, the plain account is chosen over suffix accounts like _adp", "Automatic"},
         {"Candidates", "Possible Karna accounts when more than one matched; put the right one in a 'Karna UPN' column on the hire list", "Automatic"},
         {"Source_Enabled", "Whether the main Karna account is enabled", "Automatic"},
         {"Source_Department", "Department on the main Karna account", "Automatic"},
         {"Source_Title", "Job title on the main Karna account", "Automatic"},
-        {"Other_Accounts", "Other Karna accounts the same person owns (e.g. jolson_adp@...); matched on first initial + last name, or listed in an 'Other Karna Accounts' column on the hire list", "Automatic"},
+        {"Other_Accounts", "Other Karna accounts the same person owns, active or (disabled), e.g. jolson_adp@ or jolson_dp@; matched on first initial + last name + suffix, or listed in an 'Other Karna Accounts' column on the hire list", "Automatic"},
         {"Account_Count", "Total Karna accounts for this person (main + other)", "Automatic"},
         {"Karna_Groups", "Every Karna group across all their accounts; items from another account end with {account}", "Automatic"},
         {"Karna_Group_Count", "Number of distinct Karna groups", "Automatic"},
