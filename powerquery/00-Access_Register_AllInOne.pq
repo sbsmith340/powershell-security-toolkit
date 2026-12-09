@@ -61,16 +61,31 @@ let
     Group_Members =
         let
         H = Helpers,
-        Files = H[FilesByTag]("GroupMembers"),
-        WithT = Table.AddColumn(Files, "T", each
+        // A) One file per group: ..._GroupMembers_<Group Name>_<date>.csv  (Entra > Groups > Members > Download members)
+        GFiles = H[FilesByTag]("GroupMembers"),
+        GT = Table.AddColumn(GFiles, "T", each
             let fileName = [Name],
                 grp = H[AfterTag](fileName, [Extension], "GroupMembers"),
                 raw = H[ReadCsv]([Content]),
                 col = H[FindCol](raw, {"userPrincipalName", "User principal name", "UPN", "Principal name", "mail", "Email"}, true),
                 t = Table.FromColumns({Table.Column(raw, col)}, {"UPN"})
             in Table.AddColumn(t, "Group", each grp, type text)),
-        Combined = if Table.IsEmpty(Files) then #table({"UPN", "Group"}, {}) else Table.Combine(WithT[T]),
-        Result = Table.TransformColumns(Combined, {{"UPN", H[Lower], type text}})
+        FromGroupFiles = if Table.IsEmpty(GFiles) then #table({"UPN", "Group"}, {}) else Table.Combine(GT[T]),
+        // B) Per-user group lists: ..._UserGroups_<source>_<date>.csv
+        //    (Graph block output Hire_Groups_Roles.csv, or a Sentinel/Defender IdentityInfo export)
+        UFiles = H[FilesByTag]("UserGroups"),
+        UT = Table.AddColumn(UFiles, "T", each
+            let raw = H[ReadCsv]([Content]),
+                u = H[FindCol](raw, {"Karna_UPN", "AccountUPN", "AccountUpn", "UPN", "userPrincipalName", "User principal name"}, true),
+                g = H[FindCol](raw, {"Groups", "GroupMembership", "Group", "Group name"}, true),
+                t = Table.FromColumns({Table.Column(raw, u), Table.Column(raw, g)}, {"UPN", "GroupsRaw"}),
+                t2 = Table.AddColumn(t, "Group", each List.Select(List.Transform(
+                        Text.SplitAny(Text.Remove(if [GroupsRaw] = null then "" else Text.From([GroupsRaw]), {"[", "]", """"}), ";,"), Text.Trim), each _ <> "")),
+                t3 = Table.ExpandListColumn(Table.RemoveColumns(t2, {"GroupsRaw"}), "Group")
+            in t3),
+        FromUserFiles = if Table.IsEmpty(UFiles) then #table({"UPN", "Group"}, {}) else Table.Combine(UT[T]),
+        Combined = Table.SelectRows(Table.Combine({FromGroupFiles, FromUserFiles}), each [Group] <> null and [Group] <> ""),
+        Result = Table.Distinct(Table.TransformColumns(Combined, {{"UPN", H[Lower], type text}}))
         in
             Result,
     Access_Register =
@@ -121,11 +136,18 @@ let
         M0 = Table.NestedJoin(Keyed, {"Source_UPN_Final"}, EUk, {"UPNKey"}, "E", JoinKind.LeftOuter),
         X0 = Table.ExpandTableColumn(M0, "E", {"Enabled", "Department", "Title"}, {"Source_Enabled", "Source_Department", "Source_Title"}),
 
+        // Karna group memberships (from _UserGroups_ or _GroupMembers_ files; blank until one is added)
+        GroupSum = Table.Group(Group_Members, {"UPN"}, {
+            {"Karna_Groups", each Text.Combine(List.Sort(List.Distinct([Group])), "; "), type text},
+            {"Karna_Group_Count", each List.Count(List.Distinct([Group])), Int64.Type}}),
+        M0b = Table.NestedJoin(X0, {"Source_UPN_Final"}, GroupSum, {"UPN"}, "G", JoinKind.LeftOuter),
+        X0b = Table.ExpandTableColumn(M0b, "G", {"Karna_Groups", "Karna_Group_Count"}),
+
         // Entra roles (active + eligible)
         RoleSum = Table.Group(Entra_Roles, {"UPN"}, {
             {"Entra_Active_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each not Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text},
             {"Entra_Eligible_Roles", each Text.Combine(List.Distinct(Table.SelectRows(_, each Text.Contains(H[Lower]([Assignment]), "elig"))[Role]), "; "), type text}}),
-        M1 = Table.NestedJoin(X0, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
+        M1 = Table.NestedJoin(X0b, {"Source_UPN_Final"}, RoleSum, {"UPN"}, "R", JoinKind.LeftOuter),
         X1 = Table.ExpandTableColumn(M1, "R", {"Entra_Active_Roles", "Entra_Eligible_Roles"}),
 
         // Azure RBAC - direct

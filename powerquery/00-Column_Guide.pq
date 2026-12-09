@@ -7,6 +7,8 @@ let
         {"Source_Enabled", "Whether the Karna account is currently enabled", "Automatic"},
         {"Source_Department", "Department on the Karna account", "Automatic"},
         {"Source_Title", "Job title on the Karna account", "Automatic"},
+        {"Karna_Groups", "Every Karna group the person belongs to (blank until a _UserGroups_ or _GroupMembers_ file is added)", "Automatic"},
+        {"Karna_Group_Count", "Number of Karna groups the person belongs to", "Automatic"},
         {"Entra_Active_Roles", "Entra admin roles the person holds right now", "Automatic"},
         {"Entra_Eligible_Roles", "Entra admin roles the person can activate through PIM", "Automatic"},
         {"Azure_Direct_Assignments", "Number of Azure roles assigned directly to the person", "Automatic"},
