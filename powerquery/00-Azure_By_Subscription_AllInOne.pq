@@ -1,0 +1,63 @@
+// All-in-one Azure_By_Subscription: paste as its own query.
+let
+    Helpers =
+        let
+        Root = "C:\Migration\Consolidate\",
+        Files = Table.SelectRows(Folder.Files(Root), each [Folder Path] = Root and Text.Lower([Extension]) = ".csv"),
+        ReadCsv = (c as binary) as table => Table.PromoteHeaders(Csv.Document(c, [Delimiter=",", Encoding=65001, QuoteStyle=QuoteStyle.Csv]), [PromoteAllScalars=true]),
+        FindCol = (tbl as table, candidates as list, optional required as logical) =>
+            let names = Table.ColumnNames(tbl),
+                lc = List.Transform(candidates, Text.Lower),
+                hits = List.Select(names, (n) => List.Contains(lc, Text.Lower(Text.Trim(n))))
+            in if List.IsEmpty(hits) then (if required = false then null else error Error.Record("Column not found", "Expected one of: " & Text.Combine(candidates, ", "), "Columns in file: " & Text.Combine(names, ", "))) else hits{0},
+        ColOrBlank = (tbl as table, col) => if col = null then List.Repeat({""}, Table.RowCount(tbl)) else Table.Column(tbl, col),
+        Lower = (v) => if v = null then "" else Text.Lower(Text.Trim(Text.From(v))),
+        FilesByTag = (tag as text) as table => Table.SelectRows(Files, each Text.Contains([Name], "_" & tag & "_")),
+        LatestByTag = (tag as text) as table =>
+            let m = Table.Sort(FilesByTag(tag), {{"Name", Order.Descending}})
+            in if Table.IsEmpty(m) then error Error.Record("File not found", "No file with _" & tag & "_ in its name in " & Root) else ReadCsv(m{0}[Content]),
+        AfterTag = (fileName as text, ext as text, tag as text) as text =>
+            Text.BeforeDelimiter(Text.AfterDelimiter(Text.Replace(fileName, ext, ""), "_" & tag & "_"), "_", {0, RelativePosition.FromEnd})
+        in
+            [ReadCsv = ReadCsv, FindCol = FindCol, ColOrBlank = ColOrBlank, Lower = Lower, FilesByTag = FilesByTag, LatestByTag = LatestByTag, AfterTag = AfterTag],
+    Azure_All =
+        let
+        H = Helpers,
+        Files = H[FilesByTag]("Azure"),
+        WithT = Table.AddColumn(Files, "T", each
+            let fileName = [Name],
+                label = H[AfterTag](fileName, [Extension], "Azure"),
+                raw = H[ReadCsv]([Content]),
+                F = (c, req) => H[FindCol](raw, c, req),
+                t = Table.FromColumns({
+                        H[ColOrBlank](raw, F({"SignInName", "Sign-in name", "SignIn name", "UserPrincipalName"}, false)),
+                        Table.Column(raw, F({"DisplayName", "Display name", "Name"}, true)),
+                        Table.Column(raw, F({"ObjectType", "Object type", "Type", "Principal type"}, true)),
+                        Table.Column(raw, F({"RoleDefinitionName", "Role", "Role name"}, true)),
+                        Table.Column(raw, F({"Scope"}, true))
+                    }, {"UPN", "Principal", "PrincipalType", "Role", "Scope"}),
+                t2 = Table.AddColumn(t, "SubscriptionId", each
+                        let s = Text.Split(if [Scope] = null then "" else [Scope], "/")
+                        in if List.Count(s) > 2 and Text.Lower(s{1}) = "subscriptions" then s{2} else "Above subscription (MG/root)", type text),
+                t3 = Table.AddColumn(Table.AddColumn(t2, "File_Label", each label, type text), "Source_File", each fileName, type text)
+            in t3),
+        Combined = Table.Combine(WithT[T]),
+        Result = Table.TransformColumns(Combined, {{"UPN", H[Lower], type text}, {"PrincipalType", H[Lower], type text}})
+        in
+            Result,
+    Azure_By_Subscription =
+        let
+        Grouped = Table.Group(Azure_All, {"File_Label"}, {
+            {"SubscriptionId", each List.First(List.Select(List.Distinct([SubscriptionId]), each _ <> "Above subscription (MG/root)"), ""), type text},
+            {"Total_Assignments", each Table.RowCount(_), Int64.Type},
+            {"Owners", each Text.Combine(List.Distinct(Table.SelectRows(_, each [Role] = "Owner")[Principal]), "; "), type text},
+            {"User_Access_Admins", each Text.Combine(List.Distinct(Table.SelectRows(_, each [Role] = "User Access Administrator")[Principal]), "; "), type text},
+            {"Contributors", each Text.Combine(List.Distinct(Table.SelectRows(_, each [Role] = "Contributor")[Principal]), "; "), type text},
+            {"Groups_With_Access", each Text.Combine(List.Distinct(Table.SelectRows(_, each [PrincipalType] = "group")[Principal]), "; "), type text},
+            {"ServicePrincipals_and_MIs", each List.Count(List.Distinct(Table.SelectRows(_, each [PrincipalType] = "serviceprincipal")[Principal])), Int64.Type},
+            {"Unknown_Principals", each Table.RowCount(Table.SelectRows(_, each [PrincipalType] = "unknown" or [PrincipalType] = "")), Int64.Type}}),
+        Result = List.Accumulate({"Migrate_To_Target", "Transfer_Method", "Notes"}, Grouped, (t, c) => Table.AddColumn(t, c, each "", type text))
+        in
+            Result
+in
+    Azure_By_Subscription
