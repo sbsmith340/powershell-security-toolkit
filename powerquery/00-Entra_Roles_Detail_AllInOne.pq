@@ -37,7 +37,7 @@ let
         t = Table.FromColumns({
                 Table.Column(raw, upnCol),
                 Table.Column(raw, F({"Role", "Role name", "RoleName", "Role definition", "RoleDefinitionName", "Role display name"}, true)),
-                H[ColOrBlank](raw, F({"Assignment type", "Assignment state", "AssignmentState", "AssignmentType", "State", "Membership", "Status"}, false))
+                H[ColOrBlank](raw, F({"Assignment state", "AssignmentState", "Assignment type", "AssignmentType", "State", "Status"}, false))
             }, {"UPN", "Role", "Assignment"}),
         Result = Table.TransformColumns(t, {{"UPN", H[Lower], type text}})
         in
