@@ -127,22 +127,23 @@ let
                 H[ColOrBlank](EUraw, EF({"userType", "User type"}, false))
             }, {"UPN", "Given", "Surname", "Display", "Enabled", "Department", "Title", "UserType"}),
         EU1 = Table.SelectRows(EU0, each H[Lower]([UserType]) <> "guest" and H[Lower]([UPN]) <> ""),
-        EU = Table.Buffer(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(EU1,
+        EU = Table.Buffer(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(EU1,
                 "UPNKey", each H[Lower]([UPN])),
                 "GKey", each NK([Given])), "SKey", each NK([Surname])), "Key", each NK([Given]) & "|" & NK([Surname])),
                 "DKey", each NK([Display])), "LKey", each NK(Text.BeforeDelimiter(Text.From([UPN]), "@"))),
-                // Admin accounts (e.g. jolson_adp@...) are excluded from the main-account match and linked separately
-                "IsAdmin", each let l = Text.Lower(Text.BeforeDelimiter(Text.From([UPN]), "@"))
-                                in Text.Contains(l, "_adp") or Text.EndsWith(l, "adp") or Text.Contains(l, "_adm") or Text.Contains(l, "admin"))),
-        EUmain = Table.Buffer(Table.SelectRows(EU, each not [IsAdmin])),
+                "Local", each Text.Lower(Text.BeforeDelimiter(Text.From([UPN]), "@"))),
+                // Secondary accounts: <initial><last>_<suffix> (e.g. jolson_adp, jolson_dp) or anything named adp/admin
+                "Secondary", each Text.Contains([Local], "_") or Text.Contains([Local], "adp") or Text.Contains([Local], "admin"))),
+        EnabledMap = Record.FromList(List.Transform(EU[Enabled], (v) => H[Lower](v)), EU[UPNKey]),
 
-        // 1) Main account match (normal accounts only)
+        // 1) Main account match. When several accounts match, the plain (non-suffix) account wins.
+        Prefer = (t as table) as table => let m = Table.SelectRows(t, each not [Secondary]) in if Table.RowCount(m) > 0 then m else t,
         Matched = Table.AddColumn(Hires, "M", each
             let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)),
                 ov = if HO = null then "" else H[Lower](Record.Field(_, HO)),
-                ex = Table.SelectRows(EUmain, (u) => fk <> "" and lk <> "" and u[Key] = fk & "|" & lk),
-                di = Table.SelectRows(EUmain, (u) => fk <> "" and lk <> "" and u[DKey] = fk & lk),
-                nr = Table.SelectRows(EUmain, (u) => fk <> "" and lk <> "" and u[SKey] = lk and Text.StartsWith(u[GKey], Text.Start(fk, 1))),
+                ex = Prefer(Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[Key] = fk & "|" & lk)),
+                di = Prefer(Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[DKey] = fk & lk)),
+                nr = Prefer(Table.SelectRows(EU, (u) => fk <> "" and lk <> "" and u[SKey] = lk and Text.StartsWith(u[GKey], Text.Start(fk, 1)))),
                 hits = if Table.RowCount(ex) > 0 then ex else if Table.RowCount(di) > 0 then di else nr,
                 n = Table.RowCount(hits),
                 status = if ov <> "" then "Confirmed (manual)"
@@ -153,12 +154,16 @@ let
                 Candidates = if ov = "" and n > 1 then Text.Combine(List.Transform(Table.ToRecords(hits), (r) => r[Display] & " <" & r[UPN] & ">"), "; ") else ""]),
         Keyed = Table.ExpandRecordColumn(Matched, "M", {"Match_Status", "Source_UPN_Final", "Candidates"}),
 
-        // 2) Other accounts owned by the same person. Naming: <first initial><last name>_adp. Last name must always match.
+        // 2) Other accounts owned by the same person (active or disabled). Last name must always match:
+        //    <first initial><last name>_<any suffix>  e.g. jolson_adp, jolson_dp
+        //    <first initial><last name>adp / adm      e.g. jolsonadp
+        //    display name containing the full first + last name and "adp" or "admin"
         WithAccts = Table.Buffer(Table.AddColumn(Keyed, "Accts", each
             let fk = NK(Record.Field(_, HF)), lk = NK(Record.Field(_, HL)), p = [Source_UPN_Final],
                 fi = Text.Start(fk, 1),
                 auto = if p = "" or fk = "" or lk = "" then {} else
                     Table.SelectRows(EU, (u) => u[UPNKey] <> p and (
+                        (Text.Contains(u[Local], "_") and NK(Text.BeforeDelimiter(u[Local], "_")) = fi & lk) or
                         Text.StartsWith(u[LKey], fi & lk & "adp") or
                         Text.StartsWith(u[LKey], fi & lk & "adm") or
                         (Text.Contains(u[DKey], fk & lk) and (Text.Contains(u[DKey], "adp") or Text.Contains(u[DKey], "admin")))
@@ -203,7 +208,8 @@ let
                 via = Table.ToRecords(Table.SelectRows(Via, (r) => List.Contains(accts, r[UPN]))),
                 gr  = Table.ToRecords(Table.SelectRows(GMh, (r) => List.Contains(accts, r[UPN])))
             in [
-                Other_Accounts = Text.Combine(List.RemoveItems(accts, {p}), "; "),
+                Other_Accounts = Text.Combine(List.Transform(List.RemoveItems(accts, {p}),
+                        (a) => a & (if Record.FieldOrDefault(EnabledMap, a, "") = "false" then " (disabled)" else if Record.HasFields(EnabledMap, a) then "" else " (not in user export)")), "; "),
                 Account_Count = List.Count(accts),
                 Karna_Groups = J2(gr, (r) => r[Group] & L(r[UPN])),
                 Karna_Group_Count = List.Count(List.Distinct(List.Transform(gr, (r) => r[Group]))),
