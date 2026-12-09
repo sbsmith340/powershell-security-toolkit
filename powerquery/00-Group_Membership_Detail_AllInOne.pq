@@ -1,4 +1,4 @@
-// All-in-one Group_Membership_Detail: one row per person per Karna group (hires only).
+// All-in-one Group_Membership_Detail: one row per person per Karna group.
 let
     Helpers =
         let
@@ -46,10 +46,10 @@ let
                 t3 = Table.ExpandListColumn(Table.RemoveColumns(t2, {"GroupsRaw"}), "Group")
             in t3),
         FromUserFiles = if Table.IsEmpty(UFiles) then #table({"UPN", "Group"}, {}) else Table.Combine(UT[T]),
-        Combined = Table.SelectRows(Table.Combine({FromGroupFiles, FromUserFiles}), each [Group] <> null and [Group] <> ""),
+        Combined = Table.SelectRows(Table.Combine({FromGroupFiles, FromUserFiles}), each [Group] <> null and [Group] <> "" and [UPN] <> null and Text.Trim(Text.From([UPN])) <> ""),
         Result = Table.Distinct(Table.TransformColumns(Combined, {{"UPN", H[Lower], type text}}))
         in
             Result,
-    Result = Table.Sort(Group_Members, {{"UPN", Order.Ascending}, {"Group", Order.Ascending}})
+    Result = Table.Sort(Group_Members, {{"Group", Order.Ascending}, {"UPN", Order.Ascending}})
 in
     Result
