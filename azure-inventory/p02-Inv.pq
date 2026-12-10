@@ -1,0 +1,109 @@
+let
+    H = Helpers,
+    L = H[Lower],
+    Opt = (tag as text) => if Table.IsEmpty(H[FilesByTag](tag)) then null else H[LatestByTag](tag),
+    Col = (t as table, c as list, req as logical) => H[FindCol](t, c, req),
+    Get = (t as table, c as list) as list => H[ColOrBlank](t, Col(t, c, false)),
+    Key = (sid, rg) => L(sid) & "|" & L(rg),
+    ParseNum = (v) => let s = Text.Remove(if v = null then "" else Text.From(v), {"$", ",", " "}) in if s = "" then null else try Number.FromText(s, "en-US") otherwise null,
+    Txt = (v) => if v = null then "" else Text.Trim(Text.From(v)),
+    FirstOf = (lst as list) => List.First(List.Select(lst, (x) => x <> null and Text.Trim(Text.From(x)) <> ""), ""),
+    // Keep / Delete / Keep-Customer, whatever explanation follows the word
+    DispCat = (v) => let t = Text.Lower(Txt(v)) in
+        if t = "" then "Not set"
+        else if Text.StartsWith(t, "keep-customer") or Text.StartsWith(t, "keep - customer") or Text.StartsWith(t, "keep customer") then "Keep-Customer"
+        else if Text.StartsWith(t, "delete") then "Delete"
+        else if Text.StartsWith(t, "keep") and Text.Contains(t, "customer") then "Keep-Customer"
+        else if Text.StartsWith(t, "keep") then "Keep"
+        else "Other (see detail)",
+
+    // 1) Resource Graph: resources (required)
+    R0 = H[LatestByTag]("ARG_Resources"),
+    R1 = Table.FromColumns({
+            List.Transform(Table.Column(R0, Col(R0, {"id"}, true)), L),
+            Get(R0, {"name"}),
+            List.Transform(Table.Column(R0, Col(R0, {"type"}, true)), L),
+            Get(R0, {"resourceGroup", "resource group"}),
+            List.Transform(Get(R0, {"subscriptionId", "subscription id"}), L),
+            Get(R0, {"subscriptionName", "subscription name"}),
+            Get(R0, {"location"}), Get(R0, {"kind"}), Get(R0, {"sku"}), Get(R0, {"identityType"}), Get(R0, {"tags"})
+        }, {"Id", "Name", "Type", "Resource_Group", "Subscription_Id", "Subscription_Name", "Location", "Kind", "Sku", "Identity_Type", "Tags"}),
+    Res = Table.Buffer(Table.AddColumn(R1, "RGKey", each Key([Subscription_Id], [Resource_Group]), type text)),
+
+    // 2) Resource Graph: resource groups (optional)
+    G0 = Opt("ARG_ResourceGroups"),
+    ARGrg = if G0 = null then null else Table.Buffer(
+        let t = Table.FromColumns({List.Transform(Get(G0, {"subscriptionId", "subscription id"}), L), Get(G0, {"subscriptionName", "subscription name"}), Get(G0, {"resourceGroup", "name"})},
+                                  {"Subscription_Id", "Subscription_Name", "Resource_Group"})
+        in Table.AddColumn(t, "RGKey", each Key([Subscription_Id], [Resource_Group]), type text)),
+
+    // 3) Azure Resource Manager (Cloud Shell) export (optional)
+    A0 = Opt("ARM_Resources"),
+    ARMres = if A0 = null then null else Table.Buffer(Table.FromColumns({
+            List.Transform(Table.Column(A0, Col(A0, {"Id"}, true)), L),
+            List.Transform(Get(A0, {"SubscriptionId"}), L),
+            Get(A0, {"ResourceGroup"}), Get(A0, {"Name"}),
+            List.Transform(Get(A0, {"Type"}), L)
+        }, {"Id", "Subscription_Id", "Resource_Group", "Name", "Type"})),
+    B0 = Opt("ARM_ResourceGroups"),
+    ARMrg = if B0 = null then null else Table.Buffer(
+        let t = Table.FromColumns({List.Transform(Get(B0, {"SubscriptionId"}), L), Get(B0, {"ResourceGroup"})}, {"Subscription_Id", "Resource_Group"})
+        in Table.AddColumn(t, "RGKey", each Key([Subscription_Id], [Resource_Group]), type text)),
+
+    // 4) Cost report by resource group (optional)
+    C0 = Opt("AzureCosts"),
+    CostsRaw = if C0 = null then null else
+        if Col(C0, {"resource group", "resourcegroup", "resource group name", "resourcegroupname"}, false) = null
+           and Col(C0, {"resourcegroupid", "resource group id", "resourcergroupid", "resource group resource id"}, false) = null
+        then error Error.Record("Cost file columns not recognized", "Need a Resource Group or Resource Group ID column", "Columns in file: " & Text.Combine(Table.ColumnNames(C0), ", "))
+        else
+        let t = Table.FromColumns({
+                    Get(C0, {"subscription id", "subscriptionid", "subscription_id"}),
+                    Get(C0, {"resource group", "resourcegroup", "resource group name", "resourcegroupname"}),
+                    Get(C0, {"resourcegroupid", "resource group id", "resourcergroupid", "resource group resource id"}),
+                    Get(C0, {"subscription name", "subscriptionname", "subscription"}),
+                    Get(C0, {"cost usd", "costusd", "cost (usd)"}),
+                    Get(C0, {"cost"}),
+                    Get(C0, {"cost per day", "costperday", "cost/day"}),
+                    Get(C0, {"currency"}),
+                    Get(C0, {"disposition"}),
+                    Get(C0, {"explanation", "reason", "justification", "notes", "note", "comment", "comments"})
+                }, {"Sid", "Rg", "RgId", "Subscription_Name", "CostUsd", "Cost", "PerDay", "Currency", "Disposition", "Explanation"}),
+            keyed = Table.AddColumn(t, "RGKey", each
+                let p = Text.Split(L([RgId]), "/"),
+                    s = if L([Sid]) <> "" then L([Sid]) else if List.Count(p) > 2 then p{2} else "",
+                    r = if L([Rg]) <> "" then L([Rg]) else if List.Count(p) > 4 then p{4} else ""
+                in s & "|" & r, type text)
+        in Table.SelectRows(keyed, each [RGKey] <> "|"),
+    Costs = if CostsRaw = null then null else Table.Buffer(Table.Group(CostsRaw, {"RGKey"}, {
+        {"Cost_Subscription_Name", each FirstOf([Subscription_Name]), type text},
+        {"Cost_Resource_Group", each FirstOf([Rg]), type text},
+        {"Cost_USD", each List.Sum(List.RemoveNulls(List.Transform(Table.ToRecords(_), (r) => let u = ParseNum(r[CostUsd]) in if u <> null then u else ParseNum(r[Cost])))), type nullable number},
+        {"Cost_Per_Day", each List.Sum(List.RemoveNulls(List.Transform([PerDay], ParseNum))), type nullable number},
+        {"Currency", each FirstOf([Currency]), type text},
+        {"Disposition", each let cats = List.Distinct(List.Select(List.Transform([Disposition], DispCat), (x) => x <> "Not set"))
+                             in if List.Count(cats) = 0 then "Not set" else if List.Count(cats) = 1 then cats{0} else "Conflicting (see detail)", type text},
+        {"Disposition_Detail", each Text.Combine(List.Distinct(List.Select(List.Transform(Table.ToRecords(_),
+            (r) => Txt(r[Disposition]) & (if Txt(r[Explanation]) = "" then "" else " - " & Txt(r[Explanation]))), (x) => x <> "")), "; "), type text}})),
+
+    // 5) Migration flags (optional)
+    F0 = Opt("ARG_MigrationFlags"),
+    Flags = if F0 = null then null else Table.Buffer(
+        let names = {"f_mi", "f_uami", "f_kv", "f_sql", "f_aks", "f_pip", "f_pubstorage", "f_law"},
+            labels = {"Managed identity: re-enable and re-grant after a directory change",
+                      "User-assigned identity: recreate and re-grant",
+                      "Key Vault: tenant ID and access to reconfigure",
+                      "SQL server with Entra admin: turn off Entra-only auth before a directory change",
+                      "AKS cluster: cannot change directory, redeploy",
+                      "Public IP: review exposure",
+                      "Storage open to public network: review exposure",
+                      "Log Analytics workspace: Sentinel and data connectors to rebuild"},
+            cols = List.Transform(names, (n) => Col(F0, {n}, false)),
+            idc = Col(F0, {"id"}, true),
+            out = List.Transform(Table.ToRecords(F0), (r) => [
+                Id = L(Record.Field(r, idc)),
+                Migration_Flags = Text.Combine(List.Select(List.Transform(List.Positions(names),
+                    (i) => let c = cols{i} in if c <> null and L(Record.Field(r, c)) = "true" then labels{i} else ""), (x) => x <> ""), "; ")])
+        in Table.FromRecords(out, type table [Id = text, Migration_Flags = text]))
+in
+    [Res = Res, ARGrg = ARGrg, ARMres = ARMres, ARMrg = ARMrg, Costs = Costs, Flags = Flags, FirstOf = FirstOf, L = L]

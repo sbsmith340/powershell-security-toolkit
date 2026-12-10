@@ -1,0 +1,17 @@
+// Azure Resource Graph Explorer: resources that need special handling in a tenant move.
+// Download as CSV and save as Karna_ARG_MigrationFlags_<yyyymmdd>.csv
+resources
+| extend mi = tostring(identity.type),
+         publicNetwork = tostring(properties.publicNetworkAccess),
+         blobPublic = tostring(properties.allowBlobPublicAccess)
+| extend f_mi = isnotempty(mi) and mi !~ "None",
+         f_uami = type =~ "microsoft.managedidentity/userassignedidentities",
+         f_kv = type =~ "microsoft.keyvault/vaults",
+         f_sql = type =~ "microsoft.sql/servers" and isnotempty(tostring(properties.administrators.login)),
+         f_aks = type =~ "microsoft.containerservice/managedclusters",
+         f_pip = type =~ "microsoft.network/publicipaddresses",
+         f_pubstorage = type =~ "microsoft.storage/storageaccounts" and (blobPublic =~ "true" or publicNetwork =~ "Enabled"),
+         f_law = type =~ "microsoft.operationalinsights/workspaces"
+| where f_mi or f_uami or f_kv or f_sql or f_aks or f_pip or f_pubstorage or f_law
+| project subscriptionId, resourceGroup, name, type, f_mi, f_uami, f_kv, f_sql, f_aks, f_pip, f_pubstorage, f_law, id
+| order by type asc, name asc
