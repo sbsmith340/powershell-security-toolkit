@@ -1,0 +1,7 @@
+// Azure Resource Graph Explorer: every resource you can read, with its subscription name.
+// Download as CSV and save as Karna_ARG_Resources_<yyyymmdd>.csv
+resources
+| join kind=leftouter (resourcecontainers | where type == "microsoft.resources/subscriptions" | project subscriptionId, subscriptionName = name) on subscriptionId
+| project subscriptionName, subscriptionId, resourceGroup, name, type, kind, location,
+          sku = tostring(sku.name), identityType = tostring(identity.type), managedBy, tags = tostring(tags), id
+| order by subscriptionName asc, resourceGroup asc, type asc, name asc

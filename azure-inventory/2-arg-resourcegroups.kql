@@ -1,0 +1,7 @@
+// Azure Resource Graph Explorer: every resource group you can read (including empty ones).
+// Download as CSV and save as Karna_ARG_ResourceGroups_<yyyymmdd>.csv
+resourcecontainers
+| where type == "microsoft.resources/subscriptions/resourcegroups"
+| join kind=leftouter (resourcecontainers | where type == "microsoft.resources/subscriptions" | project subscriptionId, subscriptionName = name) on subscriptionId
+| project subscriptionName, subscriptionId, resourceGroup = name, location, resourceGroupId = id
+| order by subscriptionName asc, resourceGroup asc
