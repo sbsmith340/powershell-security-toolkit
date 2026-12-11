@@ -51,7 +51,10 @@ let
         in Table.AddColumn(t, "RGKey", each Key([Subscription_Id], [Resource_Group]), type text)),
 
     // 4) Cost report by resource group (optional)
-    C0 = Opt("AzureCosts"),
+    // Cost report: a table named AzureCosts inside this workbook (for protected files you can copy but not export), else a _AzureCosts_ file in the folder.
+    CW = try Excel.CurrentWorkbook() otherwise #table({"Name", "Content"}, {}),
+    CWHit = Table.SelectRows(CW, each [Name] = "AzureCosts"),
+    C0 = if not Table.IsEmpty(CWHit) then CWHit{0}[Content] else Opt("AzureCosts"),
     CostsRaw = if C0 = null then null else
         if Col(C0, {"resource group", "resourcegroup", "resource group name", "resourcegroupname"}, false) = null
            and Col(C0, {"resourcegroupid", "resource group id", "resourcergroupid", "resource group resource id"}, false) = null

@@ -12,7 +12,7 @@ one row per resource group (subscription, resource group, resource group ID, cos
 | Resource Graph Explorer | 2-arg-resourcegroups.kql | Karna_ARG_ResourceGroups_<yyyymmdd>.csv |
 | Resource Graph Explorer | 3-arg-migration-flags.kql | Karna_ARG_MigrationFlags_<yyyymmdd>.csv |
 | Cloud Shell (Bash) | 4-arm-inventory.sh | Karna_ARM_Resources_<yyyymmdd>.csv and Karna_ARM_ResourceGroups_<yyyymmdd>.csv |
-| Cost report (provided) | n/a | Karna_AzureCosts_<yyyymmdd>.csv or .xlsx |
+| Cost report (provided) | n/a | Karna_AzureCosts_<yyyymmdd>.csv or .xlsx, OR paste it into the workbook as a table named AzureCosts (use this when the file is encrypted) |
 
 Only the ARG_Resources file is required. Missing optional files show "not loaded" instead of failing.
 
