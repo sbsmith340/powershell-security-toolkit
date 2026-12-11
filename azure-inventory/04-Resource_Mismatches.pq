@@ -148,11 +148,16 @@ let
                           "Log Analytics workspace: Sentinel and data connectors to rebuild"},
                 cols = List.Transform(names, (n) => Col(F0, {n}, false)),
                 idc = Col(F0, {"id"}, true),
+                Truthy = (v) => List.Contains({"true", "1", "yes", "y"}, L(v)),
+                check = if List.NonNullCount(cols) = 0
+                        then error Error.Record("Migration flag columns not found", "Expected columns f_mi, f_uami, f_kv, f_sql, f_aks, f_pip, f_pubstorage, f_law",
+                                                "Columns in file: " & Text.Combine(Table.ColumnNames(F0), ", "))
+                        else true,
                 out = List.Transform(Table.ToRecords(F0), (r) => [
                     Id = L(Record.Field(r, idc)),
                     Migration_Flags = Text.Combine(List.Select(List.Transform(List.Positions(names),
-                        (i) => let c = cols{i} in if c <> null and L(Record.Field(r, c)) = "true" then labels{i} else ""), (x) => x <> ""), "; ")])
-            in Table.FromRecords(out, type table [Id = text, Migration_Flags = text]))
+                        (i) => let c = cols{i} in if c <> null and Truthy(Record.Field(r, c)) then labels{i} else ""), (x) => x <> ""), "; ")])
+            in if check then Table.FromRecords(out, type table [Id = text, Migration_Flags = text]) else null)
         in
             [Res = Res, ARGrg = ARGrg, ARMres = ARMres, ARMrg = ARMrg, Costs = Costs, Flags = Flags, FirstOf = FirstOf, L = L, C0 = C0, CostsRaw = CostsRaw, CWNames = CW[Name]],
     Resource_Mismatches =
