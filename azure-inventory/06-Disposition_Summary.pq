@@ -115,7 +115,7 @@ let
                         Get(C0, {"cost per day", "costperday", "cost/day"}),
                         Get(C0, {"currency"}),
                         Get(C0, {"disposition"}),
-                        Get(C0, {"explanation", "reason", "justification", "notes", "note", "comment", "comments"})
+                        Get(C0, {"disposition2", "disposition 2", "explanation", "reason", "justification", "notes", "note", "comment", "comments"})
                     }, {"Sid", "Rg", "RgId", "Subscription_Name", "CostUsd", "Cost", "PerDay", "Currency", "Disposition", "Explanation"}),
                 keyed = Table.AddColumn(t, "RGKey", each
                     let p = Text.Split(L([RgId]), "/"),
@@ -154,7 +154,7 @@ let
                         (i) => let c = cols{i} in if c <> null and L(Record.Field(r, c)) = "true" then labels{i} else ""), (x) => x <> ""), "; ")])
             in Table.FromRecords(out, type table [Id = text, Migration_Flags = text]))
         in
-            [Res = Res, ARGrg = ARGrg, ARMres = ARMres, ARMrg = ARMrg, Costs = Costs, Flags = Flags, FirstOf = FirstOf, L = L],
+            [Res = Res, ARGrg = ARGrg, ARMres = ARMres, ARMrg = ARMrg, Costs = Costs, Flags = Flags, FirstOf = FirstOf, L = L, C0 = C0, CostsRaw = CostsRaw, CWNames = CW[Name]],
     Disposition_Summary =
         let
         I = Inv,
