@@ -1,0 +1,9 @@
+// Resource Graph Explorer fallback: which management groups each subscription sits under.
+// Use only if Karna_ManagementGroups.csv says the hierarchy was not readable.
+// Download as CSV and save as Karna_ARG_SubscriptionMGChain_<yyyymmdd>.csv
+resourcecontainers
+| where type == "microsoft.resources/subscriptions"
+| project subscriptionName = name, subscriptionId, state = tostring(properties.state),
+          offerQuotaId = tostring(properties.subscriptionPolicies.quotaId),
+          managementGroupChain = tostring(properties.managementGroupAncestorsChain)
+| order by subscriptionName asc
