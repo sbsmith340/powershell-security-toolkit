@@ -16,3 +16,10 @@ FAR/DFARS clauses that are only listed by number (52.215-19, 52.219-28, 52.204-1
 Summaries come from the published regulation text; confirm against the clause version in each contract.
 
 This is a search aid, not legal review. Have contracts or legal staff confirm each requirement.
+
+## Summarize-ContractNotices
+Run after Find-ContractNotices (paste Summarize-ContractNotices.ps1 into ISE, F5, then `Summarize-ContractNotices`).
+- Contract_Notice_Summary_ByContract_<stamp>.csv: one row per contract folder (top-level folder; loose files are their own contract).
+- Contract_Notice_Summary_ByFile_<stamp>.csv: one row per file.
+Each category column shows paragraph count, time frames, who to notify, clause numbers, and "See:" references to the exact file and paragraph.
+Time frames and recipients are collected per paragraph; confirm against the referenced paragraph.
