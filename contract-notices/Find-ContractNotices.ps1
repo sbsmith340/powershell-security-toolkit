@@ -10,6 +10,7 @@
   Usage (after pasting this whole file into ISE and pressing F5):
      Find-ContractNotices -Path 'C:\Migration\Contracts'
      Find-ContractNotices -Path 'C:\Migration\Contracts' -SuppressPdfPrompt   # if a PDF run stalls
+     Find-ContractNotices -Path 'C:\Migration\Contracts' -SuppressPdfPrompt -ShowWord   # if it still stalls: see the prompt
 #>
 
 # Known clauses that create notice or reporting duties. Summaries are from the published FAR/DFARS text;
@@ -128,7 +129,9 @@ function Find-ContractNotices {
         [string]$OutFolder = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ContractNotices'),
         [int]$MaxTextLength = 1500,
         # Turns off Word's "Word will now convert your PDF" message for this run only (your user settings, no admin), then restores it.
-        [switch]$SuppressPdfPrompt
+        [switch]$SuppressPdfPrompt,
+        # Shows Word while it works, so any prompt (sign-in, PDF conversion) can be seen and answered. Don't type in that Word window.
+        [switch]$ShowWord
     )
     $ErrorActionPreference = 'Stop'   # any unexpected failure stops the run instead of producing a misleading summary
     if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
@@ -156,7 +159,7 @@ function Find-ContractNotices {
             $pdfSet = $true
         }
         $word = New-Object -ComObject Word.Application
-        $word.Visible = $false
+        $word.Visible = [bool]$ShowWord
         $word.DisplayAlerts = 0          # no pop-ups, including the PDF conversion message
         $n = 0
         foreach ($f in $files) {
