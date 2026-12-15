@@ -23,3 +23,15 @@ Run after Find-ContractNotices (paste Summarize-ContractNotices.ps1 into ISE, F5
 - Contract_Notice_Summary_ByFile_<stamp>.csv: one row per file.
 Each category column shows paragraph count, time frames, who to notify, clause numbers, and "See:" references to the exact file and paragraph.
 Time frames and recipients are collected per paragraph; confirm against the referenced paragraph.
+
+## Test-ContractNoticeCoverage (in Find-ContractNotices.ps1)
+Checks the "no notice requirements" diagnosis after a search:
+- Safety net: reopens files with no hits (or all files with -AllFiles) and lists every paragraph with obligation or
+  notice-type wording the main search did not capture (broad on purpose). Reviewer marks IsRealObligation.
+- Audit sample: random files (half no hits, half with hits; fixed seed) plus every unreadable file, for a person to read in full.
+Outputs: Contract_Notice_Coverage_Candidates, Contract_Notice_Coverage_Files, Contract_Notice_Audit_Sample.
+
+## Find-ContractDuplicates (Find-ContractDuplicates.ps1)
+Flags exact duplicates (SHA-256), the same document in another format, versions (draft/final/signed/executed/v2/rev/dates/copy),
+modifications and amendments (P00001, A00002, Mod 2, Amendment 3), and files with nearly identical notice language.
+Suggests the current file in each group (executed/signed > final > plain > copy > draft/redline, then version, then newest).

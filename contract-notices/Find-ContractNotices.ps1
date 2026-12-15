@@ -39,7 +39,7 @@ $script:ClauseCategory = @{
 
 # Paragraph categories. A paragraph can match more than one.
 $script:NoticeCategories = [ordered]@{
-    'Assignment / change of ownership' = '\bassign(ment|ments|s|able|ability)?\b(?!ed)|\bnovat(e|ion|ed)\b|\bchange (of|in) (control|ownership)\b|\bmerg(er|ers|e|ed|ing)\b|\b(is|be|been|being) acquired\b|\bacquired by\b|\bacquisition of (all|substantially all|a controlling|the (assets|stock|equity|business))\b|\bsuccessors?(-| )in(-| )interest\b|\bsuccessors and assigns\b|\bchange of name\b'
+    'Assignment / change of ownership' = '\bassign(ment|ments|s|able|ability)?\b(?!ed)|\bnovat(e|ion|ed)\b|\bchange (of|in) (control|ownership)\b|\bmerg(er|ers|e|ed|ing)\b|\b(is|be|been|being) acquired\b|\bacquired by\b|\bacquisition of (all|substantially all|a controlling|the (assets|stock|equity|business))\b|\bsuccessors?(-| )in(-| )interest\b|\bsuccessors and assigns\b|\bchange of name\b|\b(corporate|ownership) structure\b'
     'Termination / renewal notice'     = '\bterminat(e|es|ed|ion)\b|\bnon-?renew\w*|\brenew(al|als|ed|s)?\b|\boption to extend\b|\bextend the term\b|\bexpir(e|es|ed|ation)\b'
     'Key personnel'                    = '\bkey personnel\b|\bkey staff\b|\bsubstitut(e|ion|ions|ing) (of )?(key )?personnel\b|\bpersonnel substitut\w*'
     'Incident / security reporting'    = '\bcyber ?incident\b|\bsecurity incident\b|\bdata breach\b|\bbreach of (security|pii|data)\b|\bDIBNet\b|\bDD ?(Form ?)?254\b|\bfacility (security )?clearance\b|\bchanged conditions?\b|\bcovered telecommunications\b'
@@ -51,7 +51,9 @@ $script:NoticeCategories = [ordered]@{
 # Words that make a category hit a notice obligation rather than an incidental mention.
 $script:NoticeWords = '\bnotice\b|\bnotif(y|ies|ied|ication|ications)\b|\bin writing\b|\bwritten\b|\binform\b|\breport\b|\bdays?\b|\bhours?\b|\bconsent\b|\bapproval\b'
 # Generic notice duty with a time frame (catches obligations outside the named categories).
-$script:GenericNotice = '\b(notify|notification|written notice|prior notice|advance notice|shall inform|shall report|must report|must notify)\b'
+$script:GenericNotice = '\b(notify|notification|written notice|prior notice|advance notice|(shall|must|will|agrees? to)( promptly| immediately)? (inform|advise|report|notify|disclose))\b'
+# A deadline can be a number ("30 days") or a word ("promptly", "prior to")
+$script:DeadlineWords = '\b(promptly|immediately|prior to|in advance|no later than|as soon as|before)\b'
 $script:TimeFrame = '\b(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|fifteen|twenty|thirty|forty[- ]five|sixty|ninety|one hundred twenty)\s*(\(\d{1,3}\)\s*)?(calendar |business |working )?(days?|hours?|weeks?|months?)\b'
 $script:Recipients = '\b(administrative contracting officer|contracting officer''?s representative|contracting officer|ACO|COR|prime contractor|program manager|DIBNet|the government|the client|the customer|buyer|subcontracts? (administrator|manager)|surety)\b'
 $script:ClauseRef = '\b(252\.\d{3}-\d{4}|52\.\d{3}-\d{1,3}|42\.12\d{0,2})\b|\b41\s*U\.?\s*S\.?\s*C\.?\s*(\u00A7\s*)?6305\b'
@@ -66,11 +68,16 @@ function Get-DistinctMatches([string]$Text, [string]$Pattern) {
     return ($seen -join '; ')
 }
 
+function Split-ContractParagraphs([string]$Text) {
+    # Word text uses \r for paragraphs, BEL (7) for table cells, 11 for line breaks, 12 for page breaks
+    $norm = $Text -replace [char]7, "`r" -replace [char]12, "`r" -replace [char]11, ' ' -replace "`n", "`r"
+    return ,([object[]]@($norm -split "`r" | ForEach-Object { ($_ -replace '\s+', ' ').Trim() } | Where-Object { $_ -ne '' }))
+}
+
 function Get-NoticeHits {
     # Pure text analysis: returns one object per paragraph that carries a notice requirement.
     param([string]$Text, [string]$FileName = '', [string]$Folder = '', [int]$MaxTextLength = 1500)
-    $norm = $Text -replace [char]7, "`r" -replace [char]12, "`r" -replace [char]11, ' ' -replace "`n", "`r"
-    $paras = @($norm -split "`r" | ForEach-Object { ($_ -replace '\s+', ' ').Trim() } | Where-Object { $_ -ne '' })
+    $paras = Split-ContractParagraphs $Text
     $heading = ''
     $hits = New-Object System.Collections.Generic.List[object]
     for ($i = 0; $i -lt $paras.Count; $i++) {
@@ -99,7 +106,7 @@ function Get-NoticeHits {
             }
         }
         $times = Get-DistinctMatches $p $script:TimeFrame
-        if ($cats.Count -eq 0 -and ($p -match $script:GenericNotice) -and $times) { $cats.Add('Other notice obligation') }
+        if ($cats.Count -eq 0 -and ($p -match $script:GenericNotice) -and ($times -or $p -match $script:DeadlineWords)) { $cats.Add('Other notice obligation') }
         if ($cats.Count -eq 0) { continue }
 
         $next = ''
@@ -120,6 +127,54 @@ function Get-NoticeHits {
         })
     }
     return ,([object[]]$hits.ToArray())   # plain array: @() on a List[object] throws 'Argument types do not match'
+}
+
+function Set-PdfPromptOff {
+    # Turns off Word's "Word will now convert your PDF" message (current user only, no admin) and returns the old value.
+    $key = 'HKCU:\Software\Microsoft\Office\16.0\Word\Options'
+    if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+    $old = (Get-ItemProperty -Path $key -Name 'DisableConvertPdfWarning' -ErrorAction SilentlyContinue).DisableConvertPdfWarning
+    Set-ItemProperty -Path $key -Name 'DisableConvertPdfWarning' -Value 1 -Type DWord
+    return [pscustomobject]@{ Key = $key; Old = $old }
+}
+function Restore-PdfPrompt($State) {
+    if (-not $State) { return }
+    if ($null -eq $State.Old) { Remove-ItemProperty -Path $State.Key -Name 'DisableConvertPdfWarning' -ErrorAction SilentlyContinue }
+    else { Set-ItemProperty -Path $State.Key -Name 'DisableConvertPdfWarning' -Value $State.Old -Type DWord }
+}
+function New-WordReader([bool]$Visible) {
+    $w = New-Object -ComObject Word.Application
+    $w.Visible = $Visible
+    $w.DisplayAlerts = 0          # no pop-ups, including the PDF conversion message
+    return $w
+}
+function Close-WordReader($Word) {
+    if ($Word) { try { $Word.Quit(0) } catch { }; try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Word) } catch { } }
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+}
+function Read-ContractText($Word, [string]$FullName) {
+    # Opens read-only and closes without saving. A dummy password makes protected files fail fast instead of prompting.
+    $text = $null; $errText = ''; $doc = $null
+    try {
+        $doc = $Word.Documents.Open($FullName, $false, $true, $false, 'x-no-password-x', 'x-no-password-x')
+        $text = $doc.Content.Text
+    } catch {
+        $errText = $_.Exception.Message
+        try {   # files downloaded from the web may only open in Protected View
+            $pv = $Word.ProtectedViewWindows.Open($FullName, $false, 'x-no-password-x', $false)
+            $text = $pv.Document.Content.Text
+            $pv.Close()
+            $errText = ''
+        } catch { }
+    } finally {
+        if ($doc) { try { $doc.Close(0) } catch { } }
+    }
+    return [pscustomobject]@{ Text = $text; Error = $errText }
+}
+function Get-ReadState($Read) {
+    if ($null -eq $Read.Text) { if ($Read.Error -match 'password') { return 'Password protected' } else { return 'Could not open' } }
+    if ($Read.Text.Trim().Length -lt 50) { return 'No readable text (scanned image?)' }
+    return 'OK'
 }
 
 function Find-ContractNotices {
@@ -149,18 +204,10 @@ function Find-ContractNotices {
 
     $allHits = New-Object System.Collections.Generic.List[object]
     $status = New-Object System.Collections.Generic.List[object]
-    $word = $null
-    $pdfKey = 'HKCU:\Software\Microsoft\Office\16.0\Word\Options'; $pdfOld = $null; $pdfSet = $false
+    $word = $null; $pdfState = $null
     try {
-        if ($SuppressPdfPrompt) {
-            if (-not (Test-Path $pdfKey)) { New-Item -Path $pdfKey -Force | Out-Null }
-            $pdfOld = (Get-ItemProperty -Path $pdfKey -Name 'DisableConvertPdfWarning' -ErrorAction SilentlyContinue).DisableConvertPdfWarning
-            Set-ItemProperty -Path $pdfKey -Name 'DisableConvertPdfWarning' -Value 1 -Type DWord
-            $pdfSet = $true
-        }
-        $word = New-Object -ComObject Word.Application
-        $word.Visible = [bool]$ShowWord
-        $word.DisplayAlerts = 0          # no pop-ups, including the PDF conversion message
+        if ($SuppressPdfPrompt) { $pdfState = Set-PdfPromptOff }
+        $word = New-WordReader ([bool]$ShowWord)
         $n = 0
         foreach ($f in $files) {
             $n++
@@ -168,29 +215,11 @@ function Find-ContractNotices {
             $rel = ''
             if ($f.DirectoryName.Length -gt $Path.Length) { $rel = $f.DirectoryName.Substring($Path.Length).TrimStart('\', '/') }
             $text = $null; $state = 'OK'; $errText = ''
-            $doc = $null; $hits = @()
+            $hits = @()
           try {   # one file's failure is recorded and the run continues
-            try {
-                # FileName, ConfirmConversions, ReadOnly, AddToRecentFiles, PasswordDocument, PasswordTemplate.
-                # A dummy password makes protected files fail fast instead of prompting.
-                $doc = $word.Documents.Open($f.FullName, $false, $true, $false, 'x-no-password-x', 'x-no-password-x')
-                $text = $doc.Content.Text
-            } catch {
-                $errText = $_.Exception.Message
-                try {   # Files downloaded from the web may only open in Protected View
-                    $pv = $word.ProtectedViewWindows.Open($f.FullName, $false, 'x-no-password-x', $false)
-                    $text = $pv.Document.Content.Text
-                    $pv.Close()
-                    $errText = ''
-                } catch { }
-            } finally {
-                if ($doc) { try { $doc.Close(0) } catch { } }
-            }
-            if ($null -eq $text) {
-                $state = $(if ($errText -match 'password') { 'Password protected' } else { 'Could not open' })
-            } elseif ($text.Trim().Length -lt 50) {
-                $state = 'No readable text (scanned image?)'
-            } else {
+            $read = Read-ContractText $word $f.FullName
+            $text = $read.Text; $errText = $read.Error; $state = Get-ReadState $read
+            if ($state -eq 'OK') {
                 $hits = Get-NoticeHits -Text $text -FileName $f.Name -Folder $rel -MaxTextLength $MaxTextLength
                 foreach ($h in $hits) { $allHits.Add($h) }
             }
@@ -205,12 +234,8 @@ function Find-ContractNotices {
         }
     } finally {
         Write-Progress -Activity 'Reading contracts' -Completed
-        if ($word) { try { $word.Quit(0) } catch { }; try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) } catch { } }
-        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-        if ($pdfSet) {   # put the setting back the way it was
-            if ($null -eq $pdfOld) { Remove-ItemProperty -Path $pdfKey -Name 'DisableConvertPdfWarning' -ErrorAction SilentlyContinue }
-            else { Set-ItemProperty -Path $pdfKey -Name 'DisableConvertPdfWarning' -Value $pdfOld -Type DWord }
-        }
+        Close-WordReader $word
+        Restore-PdfPrompt $pdfState   # put the setting back the way it was
     }
 
     $allHits | Export-Csv -LiteralPath $hitsCsv -NoTypeInformation -Encoding UTF8
@@ -220,4 +245,139 @@ function Find-ContractNotices {
     Write-Host "Files read: $($files.Count)   Problems: $problem   Notice paragraphs found: $($allHits.Count)"
     Write-Host "Clauses:  $hitsCsv"
     Write-Host "Status:   $statusCsv"
+}
+
+function Test-ContractNoticeCoverage {
+    <#
+      Checks the "no notice requirements" diagnosis.
+      1) Safety net: reopens files the search found nothing in (or all files with -AllFiles) and lists every paragraph
+         with any obligation or notice-type wording that the main search did not already capture. Broad on purpose.
+      2) Audit sample: picks files at random (half with no hits, half with hits) for a person to read in full,
+         plus every file that could not be read.
+      Read-only, local only. Usage: Test-ContractNoticeCoverage -Path 'C:\Migration\Contracts'
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$OutFolder = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ContractNotices'),
+        [string]$ClausesCsv,
+        [string]$StatusCsv,
+        [int]$SampleSize = 10,
+        [int]$Seed = 20261215,          # same seed = same sample if run again
+        [switch]$AllFiles,
+        [switch]$SuppressPdfPrompt,
+        [switch]$ShowWord
+    )
+    $ErrorActionPreference = 'Stop'
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
+    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\', '/')
+    if (-not $ClausesCsv) { $ClausesCsv = (Get-ChildItem -LiteralPath $OutFolder -Filter 'Contract_Notice_Clauses_*.csv' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
+    if (-not $StatusCsv)  { $StatusCsv  = (Get-ChildItem -LiteralPath $OutFolder -Filter 'Contract_Files_Status_*.csv'   | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
+    if (-not $ClausesCsv -or -not $StatusCsv) { throw "Run Find-ContractNotices first: its CSVs were not found in $OutFolder" }
+    $status = @(Import-Csv -LiteralPath $StatusCsv)
+    $clauses = @(Import-Csv -LiteralPath $ClausesCsv)
+    $flagged = @{}; $catsByFile = @{}
+    foreach ($c in $clauses) {
+        $flagged["$($c.Folder)|$($c.File)|$($c.Paragraph)"] = $true
+        $k = "$($c.Folder)|$($c.File)"; if (-not $catsByFile.ContainsKey($k)) { $catsByFile[$k] = @() }
+        $catsByFile[$k] += ($c.Categories -split '; ')
+    }
+
+    # Broad net: obligation wording together with a notice-type topic, or a strong notice word on its own
+    $obligation = '\b(shall|must|will|agrees? to|(is|are) required to|required to)\b'
+    $topic = '\b(notices?|notif\w*|inform\w*|advis\w*|report\w*|consent\w*|approv\w*|assign\w*|transfer\w*|terminat\w*|cancel\w*|written|in writing|submit\w*|disclos\w*|novat\w*|successors?|change (of|in) (control|ownership|name))\b'
+    $strong = '\b(notice|notify|notification|consent|novation|assignment|terminate|termination)\b'
+
+    $targets = @($status | Where-Object { $_.Status -eq 'OK' -and ($AllFiles -or [int]$_.NoticeParagraphs -eq 0) })
+    Write-Host "Safety-net check of $($targets.Count) files (search: $ClausesCsv)"
+    $cand = New-Object System.Collections.Generic.List[object]
+    $fileRes = New-Object System.Collections.Generic.List[object]
+    $word = $null; $pdfState = $null
+    try {
+        if ($SuppressPdfPrompt) { $pdfState = Set-PdfPromptOff }
+        if ($targets.Count) { $word = New-WordReader ([bool]$ShowWord) }
+        $n = 0
+        foreach ($t in $targets) {
+            $n++
+            Write-Progress -Activity 'Safety-net check' -Status "$n of $($targets.Count): $($t.File)" -PercentComplete ([int](100 * $n / $targets.Count))
+            $full = $(if ($t.Folder) { Join-Path (Join-Path $Path $t.Folder) $t.File } else { Join-Path $Path $t.File })
+            $found = 0; $paraCount = 0; $result = ''
+            try {
+                if (-not (Test-Path -LiteralPath $full)) { $result = 'File not found (moved since the search?)' }
+                else {
+                    $read = Read-ContractText $word $full
+                    $state = Get-ReadState $read
+                    if ($state -ne 'OK') { $result = "Not checked: $state" }
+                    else {
+                        $paras = Split-ContractParagraphs $read.Text
+                        $paraCount = $paras.Count
+                        for ($i = 0; $i -lt $paras.Count; $i++) {
+                            $p = $paras[$i]
+                            if ($flagged.ContainsKey("$($t.Folder)|$($t.File)|$($i + 1)")) { continue }
+                            if (($p -match $obligation -and $p -match $topic) -or ($p -match $strong)) {
+                                $found++
+                                $body = $p; if ($body.Length -gt 800) { $body = $body.Substring(0, 800) + '...' }
+                                $cand.Add([pscustomobject][ordered]@{
+                                    Contract = $(if ($t.Folder) { ($t.Folder -split '[\\/]')[0] } else { $t.File })
+                                    File = $t.File; Folder = $t.Folder; Paragraph = $i + 1
+                                    FileHadHits = $(if ([int]$t.NoticeParagraphs -gt 0) { 'Yes' } else { 'No' })
+                                    MatchedWords = (Get-DistinctMatches $p "$strong|$topic")
+                                    Text = $body
+                                    IsRealObligation = ''   # reviewer fills in: Yes / No
+                                })
+                            }
+                        }
+                        $result = $(if ($found) { "Review $found paragraph(s)" } else { 'No obligation-type wording found' })
+                    }
+                }
+            } catch { $result = "Error: $($_.Exception.Message)" }
+            $fileRes.Add([pscustomobject][ordered]@{ File = $t.File; Folder = $t.Folder; Paragraphs = $paraCount; Candidates = $found; Result = $result })
+            Write-Host ("{0,4}/{1}  {2,-60} {3}" -f $n, $targets.Count, $t.File, $result)
+        }
+    } finally {
+        Write-Progress -Activity 'Safety-net check' -Completed
+        if ($word) { Close-WordReader $word }
+        Restore-PdfPrompt $pdfState
+    }
+
+    # Audit sample: half from files with no hits, half from files with hits, plus every unreadable file
+    $rng = [System.Random]::new($Seed)
+    $okFiles = @($status | Where-Object Status -eq 'OK')
+    $zero = @($okFiles | Where-Object { [int]$_.NoticeParagraphs -eq 0 } | Sort-Object { $rng.Next() })
+    $hit  = @($okFiles | Where-Object { [int]$_.NoticeParagraphs -gt 0 } | Sort-Object { $rng.Next() })
+    $nz = [math]::Min([math]::Ceiling($SampleSize / 2), $zero.Count); $nh = [math]::Min($SampleSize - $nz, $hit.Count)
+    $sample = New-Object System.Collections.Generic.List[object]
+    function Add-Sample($s, [string]$group) {
+        $k = "$($s.Folder)|$($s.File)"
+        $sample.Add([pscustomobject][ordered]@{
+            Group = $group; Contract = $(if ($s.Folder) { ($s.Folder -split '[\\/]')[0] } else { $s.File }); File = $s.File; Folder = $s.Folder
+            ToolFoundParagraphs = $s.NoticeParagraphs
+            ToolCategories = $(if ($catsByFile.ContainsKey($k)) { (@($catsByFile[$k] | Select-Object -Unique) -join '; ') } else { '' })
+            ReviewerFoundObligations = ''; MissedByTool = ''; ReviewedBy = ''; ReviewDate = ''
+        })
+    }
+    for ($i = 0; $i -lt $nz; $i++) { Add-Sample $zero[$i] 'Sample: tool found nothing' }
+    for ($i = 0; $i -lt $nh; $i++) { Add-Sample $hit[$i] 'Sample: tool found notices' }
+    foreach ($s in @($status | Where-Object Status -ne 'OK')) { Add-Sample $s "Not readable ($($s.Status)): read in full" }
+
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmm'
+    $candCsv = Join-Path $OutFolder "Contract_Notice_Coverage_Candidates_$stamp.csv"
+    $filesCsv = Join-Path $OutFolder "Contract_Notice_Coverage_Files_$stamp.csv"
+    $sampleCsv = Join-Path $OutFolder "Contract_Notice_Audit_Sample_$stamp.csv"
+    $cand | Export-Csv -LiteralPath $candCsv -NoTypeInformation -Encoding UTF8
+    $fileRes | Export-Csv -LiteralPath $filesCsv -NoTypeInformation -Encoding UTF8
+    $sample | Export-Csv -LiteralPath $sampleCsv -NoTypeInformation -Encoding UTF8
+
+    $withCand = @($fileRes | Where-Object { [int]$_.Candidates -gt 0 }).Count
+    $clean = @($fileRes | Where-Object Result -eq 'No obligation-type wording found').Count
+    $notChecked = @($fileRes | Where-Object { $_.Result -like 'Not checked*' -or $_.Result -like 'Error*' -or $_.Result -like 'File not found*' }).Count
+    Write-Host ""
+    Write-Host "Safety net: $($fileRes.Count) files checked"
+    Write-Host "  No obligation-type wording at all : $clean"
+    Write-Host "  Have paragraphs to review         : $withCand files, $($cand.Count) paragraphs"
+    Write-Host "  Could not be checked              : $notChecked"
+    Write-Host "Audit sample: $nz files with no hits + $nh with hits, plus $(@($status | Where-Object Status -ne 'OK').Count) unreadable files"
+    Write-Host "Candidates: $candCsv"
+    Write-Host "Per file:   $filesCsv"
+    Write-Host "Sample:     $sampleCsv"
 }
