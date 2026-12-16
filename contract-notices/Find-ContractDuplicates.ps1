@@ -56,7 +56,8 @@ function Find-ContractDuplicates {
     )
     $ErrorActionPreference = 'Stop'
     if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
-    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\', '/')
+    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if ($Path.Length -gt 3) { $Path = $Path.TrimEnd('\', '/') }   # keep a drive root like X:\ intact
     if (-not $ClausesCsv) { $ClausesCsv = (Get-ChildItem -LiteralPath $OutFolder -Filter 'Contract_Notice_Clauses_*.csv' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
 
     $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File |

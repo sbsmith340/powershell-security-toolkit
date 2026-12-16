@@ -190,7 +190,8 @@ function Find-ContractNotices {
     )
     $ErrorActionPreference = 'Stop'   # any unexpected failure stops the run instead of producing a misleading summary
     if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
-    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\', '/')
+    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if ($Path.Length -gt 3) { $Path = $Path.TrimEnd('\', '/') }   # keep a drive root like X:\ intact
     New-Item -ItemType Directory -Path $OutFolder -Force | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd_HHmm'
     $hitsCsv = Join-Path $OutFolder "Contract_Notice_Clauses_$stamp.csv"
@@ -270,7 +271,8 @@ function Test-ContractNoticeCoverage {
     )
     $ErrorActionPreference = 'Stop'
     if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
-    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\', '/')
+    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if ($Path.Length -gt 3) { $Path = $Path.TrimEnd('\', '/') }   # keep a drive root like X:\ intact
     if (-not $ClausesCsv) { $ClausesCsv = (Get-ChildItem -LiteralPath $OutFolder -Filter 'Contract_Notice_Clauses_*.csv' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
     if (-not $StatusCsv)  { $StatusCsv  = (Get-ChildItem -LiteralPath $OutFolder -Filter 'Contract_Files_Status_*.csv'   | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
     if (-not $ClausesCsv -or -not $StatusCsv) { throw "Run Find-ContractNotices first: its CSVs were not found in $OutFolder" }
