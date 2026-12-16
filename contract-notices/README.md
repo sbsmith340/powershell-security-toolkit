@@ -1,7 +1,7 @@
 # Find-ContractNotices
 
-Finds notice requirements in a folder of contracts (.docx, .doc, .docm, .rtf, .pdf) on a Windows laptop.
-Read-only, local only, Windows PowerShell 5.1 (ISE), no admin rights. Uses the installed Microsoft Word.
+Finds notice requirements in a folder of contracts on a Windows laptop: Word and PDF (.docx .doc .docm .rtf .pdf), Outlook and other emails with their attachments (.msg .eml), spreadsheets (.xlsx .xls .xlsm) and text (.txt .csv). Every other file is listed as "Not searched: <type>" so the totals cover every file.
+Read-only, Windows PowerShell 5.1 (ISE), no admin rights. Uses the installed Word, Excel and Outlook, and Windows' built-in mail component (CDO) for .eml; email attachments are copied to a temporary folder, read, and deleted.
 
 Output (Documents\ContractNotices):
 - Contract_Notice_Clauses_<stamp>.csv: one row per paragraph with a notice requirement.

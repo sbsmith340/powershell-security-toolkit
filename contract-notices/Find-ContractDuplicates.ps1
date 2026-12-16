@@ -73,8 +73,9 @@ function Find-ContractDuplicates {
     if ($Path.Length -gt 3) { $Path = $Path.TrimEnd('\', '/') }   # keep a drive root like X:\ intact
     if (-not $ClausesCsv) { $ClausesCsv = (Get-ChildItem -LiteralPath $OutFolder -Filter 'Contract_Notice_Clauses_*.csv' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
 
+    # Every file, as in Find-ContractNotices: only Office temp files and Windows system files are left out
     $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File |
-        Where-Object { $_.Extension -in '.docx', '.doc', '.docm', '.rtf', '.pdf' -and $_.Name -notlike '~$*' } | Sort-Object FullName)
+        Where-Object { -not ($_.Name -like '~$*' -or @('thumbs.db', 'desktop.ini', '.ds_store') -contains $_.Name.ToLower()) } | Sort-Object FullName)
     Write-Host "Hashing $($files.Count) files..."
 
     $items = @()

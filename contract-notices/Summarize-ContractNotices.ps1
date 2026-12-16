@@ -116,7 +116,8 @@ function Summarize-ContractNotices {
     $fileRows     | Export-Csv -LiteralPath $outF -NoTypeInformation -Encoding UTF8
 
     Write-Host ""
-    Write-Host "Contracts: $($contractRows.Count)   Files: $($fileRows.Count)   Notice paragraphs: $($clauses.Count)"
+    $att = @($fileRows | Where-Object { $_.File -like '* :: *' }).Count
+    Write-Host "Contracts: $($contractRows.Count)   Files: $($fileRows.Count - $att) (+ $att email attachments)   Notice paragraphs: $($clauses.Count)"
     foreach ($cat in $cats.Keys) {
         $n = @($contractRows | Where-Object { $_.($cats[$cat]) }).Count
         Write-Host ("  {0,-34} {1} contracts" -f $cat, $n)

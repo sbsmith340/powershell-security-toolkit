@@ -172,10 +172,150 @@ function Read-ContractText($Word, [string]$FullName) {
     return [pscustomobject]@{ Text = $text; Error = $errText }
 }
 function Get-ReadState($Read) {
+    if ($null -eq $Read.Text -and $Read.Error -like 'Not searched*') { return $Read.Error }
     if ($null -eq $Read.Text) { if ($Read.Error -match 'password') { return 'Password protected' } else { return 'Could not open' } }
-    if ($Read.Text.Trim().Length -lt 50) { return 'No readable text (scanned image?)' }
+    if ($Read.Text.Trim().Length -lt 50) { return 'No readable text (scanned image or empty)' }
     return 'OK'
 }
+
+# ---------------- File types ----------------
+$script:WordExt  = @('.docx', '.doc', '.docm', '.rtf', '.pdf')
+$script:ExcelExt = @('.xlsx', '.xls', '.xlsm')
+$script:TextExt  = @('.txt', '.csv')
+$script:MailExt  = @('.msg', '.eml')
+$script:ImageExt = @('.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tif', '.tiff')   # email attachments of these types are logos/signatures: skipped
+$script:SkipNames = @('thumbs.db', 'desktop.ini', '.ds_store')
+
+function Test-ContractFileListed([System.IO.FileInfo]$File) {
+    # Every file is listed except Office temp files and Windows system files
+    return -not ($File.Name -like '~$*' -or $script:SkipNames -contains $File.Name.ToLower())
+}
+function Read-AllTextSafe([string]$FullName) {
+    try { return [System.IO.File]::ReadAllText($FullName) } catch { }
+    $lp = $(if ($FullName.StartsWith('\\')) { '\\?\UNC\' + $FullName.Substring(2) } else { '\\?\' + $FullName })
+    return [System.IO.File]::ReadAllText($lp)
+}
+function New-ReaderContext([bool]$Visible) {
+    $t = Join-Path ([System.IO.Path]::GetTempPath()) ('ContractNotices_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t -Force | Out-Null
+    return @{ Word = $null; Excel = $null; Outlook = $null; Visible = $Visible; Temp = $t }
+}
+function Get-OfficeApp($Ctx, [string]$Name) {
+    if ($Ctx[$Name]) { return $Ctx[$Name] }
+    switch ($Name) {
+        'Word'    { $Ctx.Word = New-WordReader $Ctx.Visible }
+        'Excel'   { $x = New-Object -ComObject Excel.Application; $x.Visible = $Ctx.Visible; $x.DisplayAlerts = $false; $x.AskToUpdateLinks = $false; $Ctx.Excel = $x }
+        'Outlook' { $Ctx.Outlook = New-Object -ComObject Outlook.Application }
+    }
+    return $Ctx[$Name]
+}
+function Close-ReaderContext($Ctx) {
+    if (-not $Ctx) { return }
+    if ($Ctx.Word) { Close-WordReader $Ctx.Word }
+    if ($Ctx.Excel) { try { $Ctx.Excel.Quit() } catch { }; try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Ctx.Excel) } catch { } }
+    if ($Ctx.Outlook) { try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Ctx.Outlook) } catch { } }   # Outlook is not closed: you may be using it
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+    if ($Ctx.Temp -and (Test-Path -LiteralPath $Ctx.Temp)) { Remove-Item -LiteralPath $Ctx.Temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+function Read-ExcelText($Excel, [string]$FullName) {
+    # Every sheet, read-only, one line per row with cells separated by " | "
+    $text = $null; $errText = ''; $wb = $null
+    try {
+        # FileName, UpdateLinks, ReadOnly, Format, Password, WriteResPassword, IgnoreReadOnlyRecommended
+        $wb = $Excel.Workbooks.Open($FullName, 0, $true, 5, 'x-no-password-x', 'x-no-password-x', $true)
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($ws in $wb.Worksheets) {
+            [void]$sb.Append('Sheet: ' + $ws.Name + "`r")
+            $v = $ws.UsedRange.Value2
+            if ($v -is [System.Array] -and $v.Rank -eq 2) {
+                for ($r = $v.GetLowerBound(0); $r -le $v.GetUpperBound(0); $r++) {
+                    $cells = @(for ($c = $v.GetLowerBound(1); $c -le $v.GetUpperBound(1); $c++) { $x = $v[$r, $c]; if ($null -ne $x -and "$x" -ne '') { "$x" } })
+                    if ($cells.Count) { [void]$sb.Append(($cells -join ' | ') + "`r") }
+                }
+            } elseif ($null -ne $v -and "$v" -ne '') { [void]$sb.Append("$v`r") }
+        }
+        $text = $sb.ToString()
+    } catch { $errText = $_.Exception.Message }
+    finally { if ($wb) { try { $wb.Close($false) } catch { } } }
+    return [pscustomobject]@{ Text = $text; Error = $errText }
+}
+function Get-SingleText($Ctx, [string]$FullName, [string]$Ext) {
+    if ($script:WordExt -contains $Ext)  { return Read-ContractText (Get-OfficeApp $Ctx 'Word') $FullName }
+    if ($script:ExcelExt -contains $Ext) { return Read-ExcelText (Get-OfficeApp $Ctx 'Excel') $FullName }
+    if ($script:TextExt -contains $Ext)  {
+        try { return [pscustomobject]@{ Text = (Read-AllTextSafe $FullName); Error = '' } }
+        catch { return [pscustomobject]@{ Text = $null; Error = $_.Exception.Message } }
+    }
+    return [pscustomobject]@{ Text = $null; Error = "Not searched: $Ext file" }
+}
+function ConvertFrom-HtmlText([string]$Html) {
+    if (-not $Html) { return '' }
+    $t = $Html -replace '(?is)<(style|script)[^>]*>.*?</\1>', ' ' -replace '(?i)<br\s*/?>|</p>|</div>|</tr>|</li>', "`r" -replace '<[^>]+>', ' '
+    return [System.Net.WebUtility]::HtmlDecode($t)
+}
+function Add-AttachmentPart($Ctx, [System.Collections.Generic.List[object]]$Parts, [string]$Name, [scriptblock]$Save) {
+    # $Save writes the attachment to the path it is given
+    $ext = [System.IO.Path]::GetExtension($Name).ToLower()
+    if ($script:ImageExt -contains $ext) { return }
+    if (-not (($script:WordExt + $script:ExcelExt + $script:TextExt) -contains $ext)) {
+        $Parts.Add([pscustomobject]@{ Part = $Name; Text = $null; Error = "Not searched: $ext attachment" }); return
+    }
+    $tmp = Join-Path $Ctx.Temp ([guid]::NewGuid().ToString('N').Substring(0, 8) + $ext)
+    try {
+        & $Save $tmp
+        $r = Get-SingleText $Ctx $tmp $ext
+        $Parts.Add([pscustomobject]@{ Part = $Name; Text = $r.Text; Error = $r.Error })
+    } catch { $Parts.Add([pscustomobject]@{ Part = $Name; Text = $null; Error = $_.Exception.Message }) }
+    finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+function Read-MsgParts($Ctx, [string]$FullName) {
+    $parts = New-Object System.Collections.Generic.List[object]; $mi = $null
+    try {
+        $mi = (Get-OfficeApp $Ctx 'Outlook').Session.OpenSharedItem($FullName)
+        $hdr = "Subject: $($mi.Subject)`rFrom: $($mi.SenderName)`rTo: $($mi.To)`rSent: $($mi.SentOn)`r"
+        $parts.Add([pscustomobject]@{ Part = ''; Text = $hdr + [string]$mi.Body; Error = '' })
+        for ($i = 1; $i -le $mi.Attachments.Count; $i++) {
+            $a = $mi.Attachments.Item($i)
+            Add-AttachmentPart $Ctx $parts ([string]$a.FileName) ({ param($p) $a.SaveAsFile($p) }.GetNewClosure())
+        }
+    } catch {
+        if ($parts.Count -eq 0) { $parts.Add([pscustomobject]@{ Part = ''; Text = $null; Error = $_.Exception.Message }) }
+        else { $parts.Add([pscustomobject]@{ Part = '(remaining attachments)'; Text = $null; Error = $_.Exception.Message }) }
+    } finally { if ($mi) { try { $mi.Close(1) } catch { } } }   # 1 = discard, never save
+    return ,([object[]]$parts.ToArray())
+}
+function Read-EmlParts($Ctx, [string]$FullName) {
+    $parts = New-Object System.Collections.Generic.List[object]; $stm = $null
+    try {
+        # Windows' built-in mail component (CDO) parses the message and its attachments
+        $stm = New-Object -ComObject ADODB.Stream
+        $stm.Open(); $stm.LoadFromFile($FullName)
+        $msg = New-Object -ComObject CDO.Message
+        $msg.DataSource.OpenObject($stm, '_Stream')
+        $body = [string]$msg.TextBody; if (-not $body.Trim()) { $body = ConvertFrom-HtmlText ([string]$msg.HTMLBody) }
+        $hdr = "Subject: $($msg.Subject)`rFrom: $($msg.From)`rTo: $($msg.To)`rSent: $($msg.SentOn)`r"
+        $parts.Add([pscustomobject]@{ Part = ''; Text = $hdr + $body; Error = '' })
+        for ($i = 1; $i -le $msg.Attachments.Count; $i++) {
+            $bp = $msg.Attachments.Item($i)
+            Add-AttachmentPart $Ctx $parts ([string]$bp.FileName) ({ param($p) $bp.SaveToFile($p) }.GetNewClosure())
+        }
+    } catch {
+        if ($parts.Count -eq 0) {   # fall back to the raw message text (headers and plain-text body)
+            try { $parts.Add([pscustomobject]@{ Part = ''; Text = (Read-AllTextSafe $FullName); Error = 'Read as raw text (attachments not opened)' }) }
+            catch { $parts.Add([pscustomobject]@{ Part = ''; Text = $null; Error = $_.Exception.Message }) }
+        } else { $parts.Add([pscustomobject]@{ Part = '(remaining attachments)'; Text = $null; Error = $_.Exception.Message }) }
+    } finally { if ($stm) { try { $stm.Close() } catch { } } }
+    return ,([object[]]$parts.ToArray())
+}
+function Get-ContractParts($Ctx, [string]$FullName) {
+    # One part per readable piece: the file itself, plus each email attachment
+    $ext = [System.IO.Path]::GetExtension($FullName).ToLower()
+    if ($ext -eq '.msg') { return Read-MsgParts $Ctx $FullName }
+    if ($ext -eq '.eml') { return Read-EmlParts $Ctx $FullName }
+    $r = Get-SingleText $Ctx $FullName $ext
+    return ,([object[]]@([pscustomobject]@{ Part = ''; Text = $r.Text; Error = $r.Error }))
+}
+function Get-PartFileName([string]$File, [string]$Part) { if ($Part) { return "$File :: $Part" } else { return $File } }
 
 function Find-ContractNotices {
     [CmdletBinding()]
@@ -197,45 +337,48 @@ function Find-ContractNotices {
     $hitsCsv = Join-Path $OutFolder "Contract_Notice_Clauses_$stamp.csv"
     $statusCsv = Join-Path $OutFolder "Contract_Files_Status_$stamp.csv"
 
-    $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File |
-        Where-Object { $_.Extension -in '.docx', '.doc', '.docm', '.rtf', '.pdf' -and $_.Name -notlike '~$*' } |
-        Sort-Object FullName)
-    if ($files.Count -eq 0) { throw "No .docx, .doc, .docm, .rtf or .pdf files found under $Path" }
-    Write-Host "Found $($files.Count) contract files. Starting Word (hidden)..."
+    $files = @(Get-ChildItem -LiteralPath $Path -Recurse -File | Where-Object { Test-ContractFileListed $_ } | Sort-Object FullName)
+    if ($files.Count -eq 0) { throw "No files found under $Path" }
+    Write-Host "Found $($files.Count) files. Word, Excel and Outlook are started hidden as needed..."
 
     $allHits = New-Object System.Collections.Generic.List[object]
     $status = New-Object System.Collections.Generic.List[object]
-    $word = $null; $pdfState = $null
+    $ctx = $null; $pdfState = $null
     try {
         if ($SuppressPdfPrompt) { $pdfState = Set-PdfPromptOff }
-        $word = New-WordReader ([bool]$ShowWord)
+        $ctx = New-ReaderContext ([bool]$ShowWord)
         $n = 0
         foreach ($f in $files) {
             $n++
             Write-Progress -Activity 'Reading contracts' -Status "$n of $($files.Count): $($f.Name)" -PercentComplete ([int](100 * $n / $files.Count))
             $rel = ''
             if ($f.DirectoryName.Length -gt $Path.Length) { $rel = $f.DirectoryName.Substring($Path.Length).TrimStart('\', '/') }
-            $text = $null; $state = 'OK'; $errText = ''
-            $hits = @()
-          try {   # one file's failure is recorded and the run continues
-            $read = Read-ContractText $word $f.FullName
-            $text = $read.Text; $errText = $read.Error; $state = Get-ReadState $read
-            if ($state -eq 'OK') {
-                $hits = Get-NoticeHits -Text $text -FileName $f.Name -Folder $rel -MaxTextLength $MaxTextLength
-                foreach ($h in $hits) { $allHits.Add($h) }
+            $ext = $f.Extension.ToLower()
+            $parts = @()
+            try { $parts = Get-ContractParts $ctx $f.FullName }   # one file's failure is recorded and the run continues
+            catch { $parts = @([pscustomobject]@{ Part = ''; Text = $null; Error = $_.Exception.Message }) }
+            foreach ($pt in $parts) {
+                $name = Get-PartFileName $f.Name $pt.Part
+                $text = $pt.Text; $errText = [string]$pt.Error; $hits = @()
+                $state = 'Error'
+                try {
+                    $state = Get-ReadState $pt
+                    if ($state -eq 'OK') {
+                        $hits = Get-NoticeHits -Text $text -FileName $name -Folder $rel -MaxTextLength $MaxTextLength
+                        foreach ($h in $hits) { $allHits.Add($h) }
+                    }
+                } catch { $state = 'Error'; $errText = $_.Exception.Message; $hits = @() }
+                $type = $(if ($pt.Part) { [System.IO.Path]::GetExtension($pt.Part).TrimStart('.').ToUpper() + ' (attachment)' } else { $ext.TrimStart('.').ToUpper() })
+                $status.Add([pscustomobject][ordered]@{
+                    File = $name; Folder = $rel; Type = $type; Status = $state
+                    Characters = $(if ($text) { $text.Length } else { 0 }); NoticeParagraphs = @($hits).Count; Error = $errText
+                })
+                Write-Host ("{0,4}/{1}  {2,-60} {3,-28} {4} hits" -f $n, $files.Count, $name, $state, @($hits).Count)
             }
-          } catch {
-            $state = 'Error'; $errText = $_.Exception.Message; $hits = @()
-          }
-            $status.Add([pscustomobject][ordered]@{
-                File = $f.Name; Folder = $rel; Type = $f.Extension.TrimStart('.').ToUpper(); Status = $state
-                Characters = $(if ($text) { $text.Length } else { 0 }); NoticeParagraphs = @($hits).Count; Error = $errText
-            })
-            Write-Host ("{0,4}/{1}  {2,-60} {3,-28} {4} hits" -f $n, $files.Count, $f.Name, $state, @($hits).Count)
         }
     } finally {
         Write-Progress -Activity 'Reading contracts' -Completed
-        Close-WordReader $word
+        Close-ReaderContext $ctx      # closes Word and Excel, releases Outlook, deletes temporary attachment copies
         Restore-PdfPrompt $pdfState   # put the setting back the way it was
     }
 
@@ -243,7 +386,10 @@ function Find-ContractNotices {
     $status  | Export-Csv -LiteralPath $statusCsv -NoTypeInformation -Encoding UTF8
     $problem = @($status | Where-Object { $_.Status -ne 'OK' }).Count
     Write-Host ""
-    Write-Host "Files read: $($files.Count)   Problems: $problem   Notice paragraphs found: $($allHits.Count)"
+    $attach = @($status | Where-Object { $_.File -like '* :: *' }).Count
+    Write-Host "Files: $($files.Count)   Email attachments read separately: $attach   Status rows: $($status.Count)"
+    Write-Host "Not OK (manual review): $problem   Notice paragraphs found: $($allHits.Count)"
+    $status | Group-Object Status | Sort-Object Count -Descending | ForEach-Object { Write-Host ("  {0,-45} {1}" -f $_.Name, $_.Count) }
     Write-Host "Clauses:  $hitsCsv"
     Write-Host "Status:   $statusCsv"
 }
@@ -291,54 +437,69 @@ function Test-ContractNoticeCoverage {
     $strong = '\b(notice|notify|notification|consent|novation|assignment|terminate|termination)\b'
 
     $targets = @($status | Where-Object { $_.Status -eq 'OK' -and ($AllFiles -or [int]$_.NoticeParagraphs -eq 0) })
-    Write-Host "Safety-net check of $($targets.Count) files (search: $ClausesCsv)"
+    Write-Host "Safety-net check of $($targets.Count) files or attachments (search: $ClausesCsv)"
     $cand = New-Object System.Collections.Generic.List[object]
     $fileRes = New-Object System.Collections.Generic.List[object]
-    $word = $null; $pdfState = $null
+    # Group the targets by the physical file they come from, so each file is opened once
+    $groups = $targets | Group-Object { "$($_.Folder)|$((($_.File -split ' :: ', 2)[0]))" }
+    $ctx = $null; $pdfState = $null
     try {
         if ($SuppressPdfPrompt) { $pdfState = Set-PdfPromptOff }
-        if ($targets.Count) { $word = New-WordReader ([bool]$ShowWord) }
+        $ctx = New-ReaderContext ([bool]$ShowWord)
         $n = 0
-        foreach ($t in $targets) {
-            $n++
-            Write-Progress -Activity 'Safety-net check' -Status "$n of $($targets.Count): $($t.File)" -PercentComplete ([int](100 * $n / $targets.Count))
-            $full = $(if ($t.Folder) { Join-Path (Join-Path $Path $t.Folder) $t.File } else { Join-Path $Path $t.File })
-            $found = 0; $paraCount = 0; $result = ''
+        foreach ($g in $groups) {
+            $first = $g.Group[0]
+            $phys = ($first.File -split ' :: ', 2)[0]
+            $full = $(if ($first.Folder) { Join-Path (Join-Path $Path $first.Folder) $phys } else { Join-Path $Path $phys })
+            $parts = $null; $openErr = ''
             try {
-                if (-not (Test-Path -LiteralPath $full)) { $result = 'File not found (moved since the search?)' }
-                else {
-                    $read = Read-ContractText $word $full
-                    $state = Get-ReadState $read
-                    if ($state -ne 'OK') { $result = "Not checked: $state" }
+                if (-not (Test-Path -LiteralPath $full)) { $openErr = 'File not found (moved since the search?)' }
+                else { $parts = Get-ContractParts $ctx $full }
+            } catch { $openErr = "Error: $($_.Exception.Message)" }
+            foreach ($t in $g.Group) {
+                $n++
+                Write-Progress -Activity 'Safety-net check' -Status "$n of $($targets.Count): $($t.File)" -PercentComplete ([int](100 * $n / [math]::Max(1, $targets.Count)))
+                $partName = $(if ($t.File -like '* :: *') { ($t.File -split ' :: ', 2)[1] } else { '' })
+                $found = 0; $paraCount = 0; $result = ''
+                try {
+                    if ($openErr) { $result = $openErr }
                     else {
-                        $paras = Split-ContractParagraphs $read.Text
-                        $paraCount = $paras.Count
-                        for ($i = 0; $i -lt $paras.Count; $i++) {
-                            $p = $paras[$i]
-                            if ($flagged.ContainsKey("$($t.Folder)|$($t.File)|$($i + 1)")) { continue }
-                            if (($p -match $obligation -and $p -match $topic) -or ($p -match $strong)) {
-                                $found++
-                                $body = $p; if ($body.Length -gt 800) { $body = $body.Substring(0, 800) + '...' }
-                                $cand.Add([pscustomobject][ordered]@{
-                                    Contract = $(if ($t.Folder) { ($t.Folder -split '[\\/]')[0] } else { $t.File })
-                                    File = $t.File; Folder = $t.Folder; Paragraph = $i + 1
-                                    FileHadHits = $(if ([int]$t.NoticeParagraphs -gt 0) { 'Yes' } else { 'No' })
-                                    MatchedWords = (Get-DistinctMatches $p "$strong|$topic")
-                                    Text = $body
-                                    IsRealObligation = ''   # reviewer fills in: Yes / No
-                                })
+                        $pt = @($parts | Where-Object { $_.Part -eq $partName }) | Select-Object -First 1
+                        if (-not $pt) { $result = 'Not checked: attachment not found in the file' }
+                        else {
+                            $state = Get-ReadState $pt
+                            if ($state -ne 'OK') { $result = "Not checked: $state" }
+                            else {
+                                $paras = Split-ContractParagraphs $pt.Text
+                                $paraCount = $paras.Count
+                                for ($i = 0; $i -lt $paras.Count; $i++) {
+                                    $p = $paras[$i]
+                                    if ($flagged.ContainsKey("$($t.Folder)|$($t.File)|$($i + 1)")) { continue }
+                                    if (($p -match $obligation -and $p -match $topic) -or ($p -match $strong)) {
+                                        $found++
+                                        $body = $p; if ($body.Length -gt 800) { $body = $body.Substring(0, 800) + '...' }
+                                        $cand.Add([pscustomobject][ordered]@{
+                                            Contract = $(if ($t.Folder) { ($t.Folder -split '[\\/]')[0] } else { $phys })
+                                            File = $t.File; Folder = $t.Folder; Paragraph = $i + 1
+                                            FileHadHits = $(if ([int]$t.NoticeParagraphs -gt 0) { 'Yes' } else { 'No' })
+                                            MatchedWords = (Get-DistinctMatches $p "$strong|$topic")
+                                            Text = $body
+                                            IsRealObligation = ''   # reviewer fills in: Yes / No
+                                        })
+                                    }
+                                }
+                                $result = $(if ($found) { "Review $found paragraph(s)" } else { 'No obligation-type wording found' })
                             }
                         }
-                        $result = $(if ($found) { "Review $found paragraph(s)" } else { 'No obligation-type wording found' })
                     }
-                }
-            } catch { $result = "Error: $($_.Exception.Message)" }
-            $fileRes.Add([pscustomobject][ordered]@{ File = $t.File; Folder = $t.Folder; Paragraphs = $paraCount; Candidates = $found; Result = $result })
-            Write-Host ("{0,4}/{1}  {2,-60} {3}" -f $n, $targets.Count, $t.File, $result)
+                } catch { $result = "Error: $($_.Exception.Message)" }
+                $fileRes.Add([pscustomobject][ordered]@{ File = $t.File; Folder = $t.Folder; Paragraphs = $paraCount; Candidates = $found; Result = $result })
+                Write-Host ("{0,4}/{1}  {2,-60} {3}" -f $n, $targets.Count, $t.File, $result)
+            }
         }
     } finally {
         Write-Progress -Activity 'Safety-net check' -Completed
-        if ($word) { Close-WordReader $word }
+        Close-ReaderContext $ctx
         Restore-PdfPrompt $pdfState
     }
 
