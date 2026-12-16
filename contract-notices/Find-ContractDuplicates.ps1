@@ -45,6 +45,19 @@ function Get-NameInfo([string]$FileName) {
     return [pscustomobject]@{ Norm = $norm; Markers = ($markers -join ', '); Version = $ver; Mod = $mod; Rank = $rank }
 }
 
+function Get-FileSha256([string]$FullName) {
+    # Normal hash first; paths over ~260 characters fail there, so retry through the long-path (\\?\) form.
+    try { return (Get-FileHash -LiteralPath $FullName -Algorithm SHA256 -ErrorAction Stop).Hash } catch { }
+    $lp = $(if ($FullName.StartsWith('\\')) { '\\?\UNC\' + $FullName.Substring(2) } else { '\\?\' + $FullName })
+    $fs = $null; $sha = $null
+    try {
+        $fs = [System.IO.File]::OpenRead($lp)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        return ([System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '')
+    } catch { return '' }
+    finally { if ($fs) { $fs.Dispose() }; if ($sha) { $sha.Dispose() } }
+}
+
 function Find-ContractDuplicates {
     [CmdletBinding()]
     param(
@@ -75,7 +88,7 @@ function Find-ContractDuplicates {
             Id = $i - 1; File = $f.Name; Folder = $rel
             Contract = $(if ($rel) { ($rel -split '[\\/]')[0] } else { $f.Name })
             Type = $f.Extension.TrimStart('.').ToUpper(); SizeKB = [math]::Round($f.Length / 1KB)
-            Modified = $f.LastWriteTime.ToString('yyyy-MM-dd'); Hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+            Modified = $f.LastWriteTime.ToString('yyyy-MM-dd'); Hash = (Get-FileSha256 $f.FullName); PathLength = $f.FullName.Length
             Norm = $n.Norm; Markers = $n.Markers; Version = $n.Version; Mod = $n.Mod; Rank = $n.Rank; LastWrite = $f.LastWriteTime
         }
     }
@@ -94,14 +107,14 @@ function Find-ContractDuplicates {
     }
 
     # 1) Exact duplicates (same bytes)
-    foreach ($g in ($items | Group-Object Hash | Where-Object Count -gt 1)) {
+    foreach ($g in ($items | Where-Object { $_.Hash } | Group-Object Hash | Where-Object Count -gt 1)) {
         $m = @($g.Group); for ($k = 1; $k -lt $m.Count; $k++) { Add-Link $m[0].Id $m[$k].Id 'Exact duplicate' 1 }
     }
     # 2) Same name, different format and 3) versions: same normalized name within the same contract, not modifications
     foreach ($g in ($items | Where-Object { -not $_.Mod -and $_.Norm } | Group-Object Contract, Norm | Where-Object Count -gt 1)) {
         $m = @($g.Group)
         for ($a = 0; $a -lt $m.Count; $a++) { for ($b = $a + 1; $b -lt $m.Count; $b++) {
-            if ($m[$a].Hash -eq $m[$b].Hash) { continue }
+            if ($m[$a].Hash -and $m[$a].Hash -eq $m[$b].Hash) { continue }
             $ma = ($m[$a].Markers -replace '(^|, )copy', '').Trim(', '); $mb = ($m[$b].Markers -replace '(^|, )copy', '').Trim(', ')
             $rel = $(if ($m[$a].Type -ne $m[$b].Type -and $ma -eq $mb) { 'Same document, different format' } else { 'Version of same document' })
             Add-Link $m[$a].Id $m[$b].Id $rel ''
@@ -122,7 +135,7 @@ function Find-ContractDuplicates {
         for ($a = 0; $a -lt $cand.Count; $a++) {
             $sa = $sets["$($cand[$a].Folder)|$($cand[$a].File)"]
             for ($b = $a + 1; $b -lt $cand.Count; $b++) {
-                if ($cand[$a].Hash -eq $cand[$b].Hash) { continue }
+                if ($cand[$a].Hash -and $cand[$a].Hash -eq $cand[$b].Hash) { continue }
                 $sb = $sets["$($cand[$b].Folder)|$($cand[$b].File)"]
                 $inter = 0; foreach ($t in $sa) { if ($sb.Contains($t)) { $inter++ } }
                 $union = $sa.Count + $sb.Count - $inter
@@ -161,7 +174,8 @@ function Find-ContractDuplicates {
             RelatedTo = (@($relTo | Select-Object -Unique) -join '; '); NoticeSimilarity = $score
             GroupId = $g; GroupSize = $(if ($g) { @($groups[(Find-Root $it.Id)]).Count } else { '' })
             SuggestedCurrent = $(if (-not $g) { '' } elseif ($current[$g] -eq $it.Id) { 'Yes' } else { 'No' })
-            Hash = $it.Hash.Substring(0, 12)
+            Hash = $(if ($it.Hash) { $it.Hash.Substring(0, 12) } else { '' })
+            Note = $(if (-not $it.Hash) { "Could not read file to compare contents (path is $($it.PathLength) characters); name and notice-text checks still applied" } else { '' })
         }
     }
 
@@ -171,7 +185,7 @@ function Find-ContractDuplicates {
 
     $o = @($out)
     $grouped = @($o | Where-Object GroupId)
-    $exactExtra = 0; foreach ($g in ($items | Group-Object Hash | Where-Object Count -gt 1)) { $exactExtra += $g.Count - 1 }
+    $exactExtra = 0; foreach ($g in ($items | Where-Object { $_.Hash } | Group-Object Hash | Where-Object Count -gt 1)) { $exactExtra += $g.Count - 1 }
     Write-Host ""
     Write-Host "Files: $($o.Count)"
     Write-Host ("  Exact duplicate copies (extra files)    : {0}" -f $exactExtra)
@@ -181,6 +195,7 @@ function Find-ContractDuplicates {
     Write-Host ("  Modifications / amendments              : {0}" -f @($o | Where-Object { $_.Modification }).Count)
     Write-Host ("  Files in a duplicate/version group      : {0} in {1} groups ({2} suggested current, {3} older or extra copies)" -f $grouped.Count, $gid, @($grouped | Where-Object SuggestedCurrent -eq 'Yes').Count, @($grouped | Where-Object SuggestedCurrent -eq 'No').Count)
     Write-Host ("  Unique files                            : {0}" -f @($o | Where-Object Relation -eq 'Unique').Count)
+    Write-Host ("  Could not read to compare contents      : {0}  (see Note column)" -f @($o | Where-Object Note).Count)
     if (-not $contentCompared) { Write-Host "  (content comparison skipped)" }
     Write-Host "Report: $csv"
 }
