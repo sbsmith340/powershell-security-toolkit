@@ -5,6 +5,9 @@
   - Needs Find-ContractNotices.ps1 loaded first (it supplies the readers for Word, PDF, email, Excel and text).
   - READ-ONLY and local: every file is opened read-only and closed without saving. Nothing is sent anywhere.
   - Windows PowerShell 5.1 (ISE), no admin rights.
+  - PII/PHI: by default only agreement documents (PDF, Word, RTF) are opened. Emails, spreadsheets and text files are
+    listed as "Not opened" (use -IncludeEmail / -IncludeDataFiles to read them). Outputs hold contract wording and stay
+    in the Karna OneDrive folder; share counts only. Console output shows file names only, no file contents.
 
   Usage (after pasting Find-ContractNotices.ps1 and then this file into ISE, F5 each):
      Find-ContractSecurityRequirements -Path 'X:\' -Folders 'SMFM Sepsis', 'MMWR' -SuppressPdfPrompt
@@ -114,10 +117,16 @@ function Find-ContractSecurityRequirements {
         [string]$OutFolder = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ContractNotices'),
         [int]$MaxTextLength = 1500,
         [switch]$SuppressPdfPrompt,
-        [switch]$ShowWord
+        [switch]$ShowWord,
+        # By default only agreement documents (PDF, Word, RTF) are opened. Emails, spreadsheets and text files can hold
+        # PII/PHI, so they are listed but not opened unless these switches are given.
+        [switch]$IncludeEmail,
+        [switch]$IncludeDataFiles
     )
     $ErrorActionPreference = 'Stop'
     Test-SecurityCommandsLoaded
+    $docExt   = '.pdf', '.docx', '.doc', '.docm', '.rtf'
+    $emailExt = '.msg', '.eml'
     if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
     $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
     if ($Path.Length -gt 3) { $Path = $Path.TrimEnd('\', '/') }
@@ -150,6 +159,16 @@ function Find-ContractSecurityRequirements {
             $rel = ''
             if ($f.DirectoryName.Length -gt $Path.Length) { $rel = $f.DirectoryName.Substring($Path.Length).TrimStart('\', '/') }
             $parts = @()
+            $ext = $f.Extension.ToLower()
+            $allowed = ($docExt -contains $ext) -or ($IncludeEmail -and $emailExt -contains $ext) -or ($IncludeDataFiles -and -not ($docExt -contains $ext) -and -not ($emailExt -contains $ext))
+            if (-not $allowed) {
+                $why = $(if ($emailExt -contains $ext) { 'email' } else { 'data or other file' })
+                $status.Add([pscustomobject][ordered]@{
+                    Contract = ($rel -split '[\\/]')[0]; File = $f.Name; Folder = $rel; Status = "Not opened: $why (may hold PII/PHI)"
+                    RequirementParagraphs = 0; Error = ''
+                })
+                continue
+            }
             try { $parts = Get-ContractParts $ctx $f.FullName }
             catch { $parts = @([pscustomobject]@{ Part = ''; Text = $null; Error = $_.Exception.Message }) }
             foreach ($pt in $parts) {
@@ -181,7 +200,8 @@ function Find-ContractSecurityRequirements {
         $h  = @($allHits | Where-Object Contract -eq $fd)
         $row = [ordered]@{
             Contract = $fd; Files = $st.Count
-            Unreadable = @($st | Where-Object Status -ne 'OK').Count
+            Unreadable = @($st | Where-Object { $_.Status -ne 'OK' -and $_.Status -notlike 'Not opened*' }).Count
+            NotOpened = @($st | Where-Object { $_.Status -like 'Not opened*' }).Count
             RequirementParagraphs = $h.Count
         }
         foreach ($c in $script:SecurityCategories.Keys) {
@@ -203,7 +223,7 @@ function Find-ContractSecurityRequirements {
     Write-Host "Paragraphs per category, by contract (0 = not found):"
     foreach ($s in $summary) {
         $parts = foreach ($c in $script:SecurityCategories.Keys) { $v = $s.$c; "{0}={1}" -f ($c -split ' ')[0], $(if ($v -eq 'NOT FOUND') { 0 } else { $v }) }
-        Write-Host ("  {0}  [files {1}, unreadable {2}]" -f $s.Contract, $s.Files, $s.Unreadable)
+        Write-Host ("  {0}  [files {1}, unreadable {2}, not opened {3}]" -f $s.Contract, $s.Files, $s.Unreadable, $s.NotOpened)
         Write-Host ("    " + ($parts -join '  '))
     }
     Write-Host "Requirements: $hitsCsv"

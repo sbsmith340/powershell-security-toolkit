@@ -41,6 +41,9 @@ Security and compliance requirements for the in-scope (transitioning) contracts 
 (it supplies the file readers), then this file, then:
 `Find-ContractSecurityRequirements -Path 'X:\' -Folders 'Folder A', 'Folder B' -SuppressPdfPrompt`
 Only the listed top-level folders are read; each is a "Contract" in the outputs. Same read-only, local behavior.
+PII/PHI: by default only agreement documents (PDF, Word, RTF) are opened. Emails and spreadsheets/text/other files are
+listed as "Not opened ... (may hold PII/PHI)"; add -IncludeEmail or -IncludeDataFiles to read them. Outputs contain
+contract wording: keep them in the Karna OneDrive output folder and share counts only.
 
 Categories (a paragraph counts only if it also has requirement wording such as shall, must, comply, required):
 HIPAA / health information; Privacy / PII; Cybersecurity / IT security; Incident / breach reporting;
