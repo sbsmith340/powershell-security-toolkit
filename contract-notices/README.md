@@ -35,3 +35,21 @@ Outputs: Contract_Notice_Coverage_Candidates, Contract_Notice_Coverage_Files, Co
 Flags exact duplicates (SHA-256), the same document in another format, versions (draft/final/signed/executed/v2/rev/dates/copy),
 modifications and amendments (P00001, A00002, Mod 2, Amendment 3), and files with nearly identical notice language.
 Suggests the current file in each group (executed/signed > final > plain > copy > draft/redline, then version, then newest).
+
+## Find-ContractSecurityRequirements (Find-ContractSecurityRequirements.ps1)
+Security and compliance requirements for the in-scope (transitioning) contracts only. Load Find-ContractNotices.ps1 first
+(it supplies the file readers), then this file, then:
+`Find-ContractSecurityRequirements -Path 'X:\' -Folders 'Folder A', 'Folder B' -SuppressPdfPrompt`
+Only the listed top-level folders are read; each is a "Contract" in the outputs. Same read-only, local behavior.
+
+Categories (a paragraph counts only if it also has requirement wording such as shall, must, comply, required):
+HIPAA / health information; Privacy / PII; Cybersecurity / IT security; Incident / breach reporting;
+Data handling / ownership / return; Confidentiality / nondisclosure; Records retention; Audit / inspection rights;
+Personnel security / training; Accessibility (Section 508); Insurance / indemnification; Federal award / flow-down terms.
+Common FAR/DFARS security clauses listed only by number (52.204-9, -21, -23, -25, -27, 52.224-1/-2/-3, 52.239-1,
+52.215-2, 52.222-54, 52.203-12, 52.203-17, 52.209-6, 52.222-50, 252.204-7012) are recognized.
+References (FAR/DFARS/HHSAR clauses, CFR, U.S.C., NIST SP 800-x, OMB circulars) are recorded on every row.
+
+Outputs: Contract_Security_Requirements_<stamp>.csv (one row per paragraph, with ReviewerNotes column),
+Contract_Security_Files_Status_<stamp>.csv, Contract_Security_Summary_ByContract_<stamp>.csv (paragraphs per category,
+NOT FOUND where a category has no hits, plus all references). A search aid, not legal review.
