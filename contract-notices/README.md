@@ -56,3 +56,11 @@ References (FAR/DFARS/HHSAR clauses, CFR, U.S.C., NIST SP 800-x, OMB circulars) 
 Outputs: Contract_Security_Requirements_<stamp>.csv (one row per paragraph, with ReviewerNotes column),
 Contract_Security_Files_Status_<stamp>.csv, Contract_Security_Summary_ByContract_<stamp>.csv (paragraphs per category,
 NOT FOUND where a category has no hits, plus all references). A search aid, not legal review.
+
+## Test-ContractSecurityCoverage (in Find-ContractSecurityRequirements.ps1)
+Safety net after Find-ContractSecurityRequirements: re-reads every 0-hit file (or all with -AllFiles) and lists every
+paragraph with any security, compliance or notification wording not already captured (reviewer marks IsRealRequirement);
+flags LOW TEXT files (under 1,500 characters read: possible scan or bad PDF conversion); pulls the latest
+Find-ContractNotices findings for the same folders and lists in-scope files that search did not read.
+Outputs: Contract_Security_Coverage_Candidates, Contract_Security_Coverage_Files, Contract_Security_Scope_Notice_Findings,
+Contract_Security_Scope_Notice_NotCovered.

@@ -230,3 +230,150 @@ function Find-ContractSecurityRequirements {
     Write-Host "Status:       $statusCsv"
     Write-Host "Summary:      $summaryCsv"
 }
+
+function Test-ContractSecurityCoverage {
+    <#
+      Safety net for Find-ContractSecurityRequirements. Read-only, local only.
+      1) Re-reads every file that had 0 hits (or every file with -AllFiles) and lists each paragraph with ANY security,
+         compliance or notification wording that the search did not already capture. Broad on purpose.
+      2) Flags files where very little text was read (possible scan, image pages or a bad PDF conversion).
+      3) Pulls the notice-search findings (assignment, ownership change, notice, key personnel...) for the same folders
+         from the latest Find-ContractNotices run, and lists in-scope files that run did not cover.
+      Usage: Test-ContractSecurityCoverage -Path 'X:\' -SuppressPdfPrompt
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$OutFolder = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ContractNotices'),
+        [int]$LowTextCharacters = 1500,
+        [switch]$AllFiles,
+        [switch]$SuppressPdfPrompt,
+        [switch]$ShowWord
+    )
+    $ErrorActionPreference = 'Stop'
+    Test-SecurityCommandsLoaded
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Folder not found: $Path" }
+    $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
+    if ($Path.Length -gt 3) { $Path = $Path.TrimEnd('\', '/') }
+    $latest = { param($p) (Get-ChildItem -LiteralPath $OutFolder -Filter $p -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
+    $statusCsv = & $latest 'Contract_Security_Files_Status_*.csv'
+    $reqCsv    = & $latest 'Contract_Security_Requirements_*.csv'
+    if (-not $statusCsv -or -not $reqCsv) { throw "Run Find-ContractSecurityRequirements first: its CSVs were not found in $OutFolder" }
+    $status = @(Import-Csv -LiteralPath $statusCsv)
+    $flagged = @{}
+    foreach ($q in @(Import-Csv -LiteralPath $reqCsv)) { $flagged["$($q.Folder)|$($q.File)|$($q.Paragraph)"] = $true }
+    $contracts = @($status | Select-Object -ExpandProperty Contract -Unique)
+
+    # Broad net: any category wording (no obligation word needed) or any of these words
+    $broad = '\b(secur\w*|privacy|private|confidential\w*|HIPAA|PHI|PII|personal (data|information)|health information|breach\w*|incident\w*|unauthori[sz]ed|safeguard\w*|protect\w*|encrypt\w*|data|records?|retain\w*|retention|audit\w*|inspect\w*|insur\w*|indemn\w*|liabilit\w*|compl(y|ies|iance)|regulat\w*|notice|notif\w*|report\w*|within \d+|in writing|written|consent|approv\w*|assign\w*|transfer\w*|terminat\w*|subcontract\w*|flow[- ]?down|access|disclos\w*|destroy\w*|return)\b'
+    $catAll = (@($script:SecurityCategories.Values) | ForEach-Object { "(?:$_)" }) -join '|'
+
+    $targets = @($status | Where-Object { $_.Status -eq 'OK' -and ($AllFiles -or [int]$_.RequirementParagraphs -eq 0) })
+    Write-Host "Safety-net check of $($targets.Count) files (search: $reqCsv)"
+    $cand = New-Object System.Collections.Generic.List[object]
+    $fileRes = New-Object System.Collections.Generic.List[object]
+    $groups = $targets | Group-Object { "$($_.Folder)|$((($_.File -split ' :: ', 2)[0]))" }
+    $ctx = $null; $pdfState = $null
+    try {
+        if ($SuppressPdfPrompt) { $pdfState = Set-PdfPromptOff }
+        $ctx = New-ReaderContext ([bool]$ShowWord)
+        $n = 0
+        foreach ($g in $groups) {
+            $first = $g.Group[0]
+            $phys = ($first.File -split ' :: ', 2)[0]
+            $full = $(if ($first.Folder) { Join-Path (Join-Path $Path $first.Folder) $phys } else { Join-Path $Path $phys })
+            $parts = $null; $openErr = ''
+            try {
+                if (-not (Test-Path -LiteralPath $full)) { $openErr = 'File not found (moved since the search?)' }
+                else { $parts = Get-ContractParts $ctx $full }
+            } catch { $openErr = "Error: $($_.Exception.Message)" }
+            foreach ($t in $g.Group) {
+                $n++
+                Write-Progress -Activity 'Security safety-net check' -Status "$n of $($targets.Count)" -PercentComplete ([int](100 * $n / [math]::Max(1, $targets.Count)))
+                $partName = $(if ($t.File -like '* :: *') { ($t.File -split ' :: ', 2)[1] } else { '' })
+                $found = 0; $chars = 0; $paraCount = 0; $result = ''
+                try {
+                    if ($openErr) { $result = $openErr }
+                    else {
+                        $pt = @($parts | Where-Object { $_.Part -eq $partName }) | Select-Object -First 1
+                        if (-not $pt) { $result = 'Not checked: attachment not found in the file' }
+                        elseif ((Get-ReadState $pt) -ne 'OK') { $result = "Not checked: $(Get-ReadState $pt)" }
+                        else {
+                            $chars = $pt.Text.Length
+                            $paras = Split-ContractParagraphs $pt.Text
+                            $paraCount = $paras.Count
+                            for ($i = 0; $i -lt $paras.Count; $i++) {
+                                $p = $paras[$i]
+                                if ($flagged.ContainsKey("$($t.Folder)|$($t.File)|$($i + 1)")) { continue }
+                                if ($p.Length -lt 25) { continue }   # skip labels, page numbers, signature lines
+                                if ($p -match $catAll -or $p -match $broad) {
+                                    $found++
+                                    $body = $p; if ($body.Length -gt 800) { $body = $body.Substring(0, 800) + '...' }
+                                    $cand.Add([pscustomobject][ordered]@{
+                                        Contract = $t.Contract; File = $t.File; Folder = $t.Folder; Paragraph = $i + 1
+                                        MatchedWords = (Get-DistinctMatches $p "$broad|$catAll")
+                                        Text = $body
+                                        IsRealRequirement = ''   # reviewer fills in: Yes / No
+                                    })
+                                }
+                            }
+                            $result = $(if ($chars -lt $LowTextCharacters) { "LOW TEXT ($chars characters): open it and confirm it was read fully" }
+                                        elseif ($found) { "Review $found paragraph(s)" } else { 'No security, compliance or notice wording' })
+                        }
+                    }
+                } catch { $result = "Error: $($_.Exception.Message)" }
+                $fileRes.Add([pscustomobject][ordered]@{ Contract = $t.Contract; File = $t.File; Folder = $t.Folder; Characters = $chars; Paragraphs = $paraCount; Candidates = $found; Result = $result })
+            }
+        }
+    } finally {
+        Write-Progress -Activity 'Security safety-net check' -Completed
+        Close-ReaderContext $ctx
+        Restore-PdfPrompt $pdfState
+    }
+
+    # Notice-search findings for the same folders
+    $noticeRows = @(); $noticeMissing = @(); $noticeNote = ''
+    $nClauses = & $latest 'Contract_Notice_Clauses_*.csv'
+    $nStatus  = & $latest 'Contract_Files_Status_*.csv'
+    if ($nClauses -and $nStatus) {
+        $top = { param($f) ($f -split '[\\/]')[0] }
+        $noticeRows = @(Import-Csv -LiteralPath $nClauses | Where-Object { $contracts -contains (& $top $_.Folder) } |
+            Select-Object @{n='Contract';e={& $top $_.Folder}}, File, Folder, Paragraph, Categories, ClauseNumbers, TimeFrames, NotifyWho, Text)
+        $covered = @{}
+        foreach ($s in @(Import-Csv -LiteralPath $nStatus)) { if ($s.Status -eq 'OK') { $covered["$($s.Folder)|$($s.File)"] = $true } }
+        $noticeMissing = @($status | Where-Object { $_.Status -eq 'OK' -and -not $covered.ContainsKey("$($_.Folder)|$($_.File)") } | Select-Object Contract, File, Folder)
+        $noticeNote = "from $nClauses"
+    } else { $noticeNote = 'NOT AVAILABLE: no Find-ContractNotices results found; run it on the same folder for notice duties' }
+
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmm'
+    $candCsv   = Join-Path $OutFolder "Contract_Security_Coverage_Candidates_$stamp.csv"
+    $filesCsv  = Join-Path $OutFolder "Contract_Security_Coverage_Files_$stamp.csv"
+    $noticeCsv = Join-Path $OutFolder "Contract_Security_Scope_Notice_Findings_$stamp.csv"
+    $missCsv   = Join-Path $OutFolder "Contract_Security_Scope_Notice_NotCovered_$stamp.csv"
+    $cand | Export-Csv -LiteralPath $candCsv -NoTypeInformation -Encoding UTF8
+    $fileRes | Export-Csv -LiteralPath $filesCsv -NoTypeInformation -Encoding UTF8
+    $noticeRows | Export-Csv -LiteralPath $noticeCsv -NoTypeInformation -Encoding UTF8
+    $noticeMissing | Export-Csv -LiteralPath $missCsv -NoTypeInformation -Encoding UTF8
+
+    Write-Host ""
+    Write-Host "Safety net: $($fileRes.Count) files re-read"
+    Write-Host "  No security, compliance or notice wording : $(@($fileRes | Where-Object Result -eq 'No security, compliance or notice wording').Count)"
+    Write-Host "  Have paragraphs to review                 : $(@($fileRes | Where-Object { [int]$_.Candidates -gt 0 }).Count) files, $($cand.Count) paragraphs"
+    Write-Host "  LOW TEXT (open and check)                 : $(@($fileRes | Where-Object Result -like 'LOW TEXT*').Count)"
+    Write-Host "  Could not be checked                      : $(@($fileRes | Where-Object { $_.Result -like 'Not checked*' -or $_.Result -like 'Error*' -or $_.Result -like 'File not found*' }).Count)"
+    Write-Host "Not read by the search (read in full)       : $(@($status | Where-Object Status -ne 'OK').Count)"
+    Write-Host ""
+    Write-Host "Notice duties for these contracts ($noticeNote):"
+    if ($nClauses -and $nStatus) {
+        foreach ($c in $contracts) {
+            $rows = @($noticeRows | Where-Object Contract -eq $c)
+            $cats = @($rows | ForEach-Object { $_.Categories -split '; ' } | Where-Object { $_ } | Group-Object | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" })
+            Write-Host ("  {0}: {1} paragraphs   {2}" -f $c, $rows.Count, ($cats -join '  '))
+        }
+        Write-Host "  In-scope files the notice search did not read: $($noticeMissing.Count)"
+    }
+    Write-Host "Candidates:     $candCsv"
+    Write-Host "Per file:       $filesCsv"
+    Write-Host "Notice duties:  $noticeCsv"
+    Write-Host "Not in notice search: $missCsv"
+}
